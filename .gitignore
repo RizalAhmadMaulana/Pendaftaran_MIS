@@ -15,7 +15,9 @@ Backend/venv/
 Backend/db.sqlite3
 *.sqlite3
 Backend/media/dokumen/
+Backend/media/bukti_bayar/
 Backend/media/uploads/
+Backend/staticfiles/
 *.log
 
 # Sensitive Keys & Environment Variables (Keamanan Kunci Privat & Token)

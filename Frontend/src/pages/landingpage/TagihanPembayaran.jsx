@@ -1,6 +1,6 @@
-import { getBaseApiUrl, getBackendOrigin } from '../../api/axiosInstance';
-import { useState, useEffect } from 'react';
-import { useParams, useLocation, Link } from 'react-router-dom';
+import axiosInstance, { getBackendOrigin } from '../../api/axiosInstance';
+import { useState, useEffect, useCallback } from 'react';
+import { useParams, useLocation, useSearchParams, Link } from 'react-router-dom';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   FaBuilding,
@@ -15,96 +15,114 @@ import {
   FaArrowRight,
   FaFileUpload,
   FaExternalLinkAlt,
-  FaSpinner
+  FaSpinner,
+  FaSyncAlt,
+  FaUniversity,
+  FaCopy,
+  FaLock,
 } from 'react-icons/fa';
 
 const unitConfig = {
-  'tpa': {
-    name: 'TPA Mentari Islamic School',
-    tag: 'TPA MENTARI ISLAMIC SCHOOL KLATEN',
-    biaya: 100000,
-  },
-  'kb': {
-    name: 'KB Mentari Islamic School',
-    tag: 'KB MENTARI ISLAMIC SCHOOL KLATEN',
-    biaya: 150000,
-  },
-  'tk': {
-    name: 'TK Mentari Islamic School',
-    tag: 'TK MENTARI ISLAMIC SCHOOL KLATEN',
-    biaya: 200000,
-  },
-  'sd': {
-    name: 'SD Mentari Islamic School',
-    tag: 'SD MENTARI ISLAMIC SCHOOL KLATEN',
-    biaya: 250000,
-  },
-  'smp': {
-    name: 'SMP Mentari Islamic School',
-    tag: 'SMP MENTARI ISLAMIC SCHOOL KLATEN',
-    biaya: 300000,
-  },
-  'sma': {
-    name: 'SMA Mentari Islamic School',
-    tag: 'SMA MENTARI ISLAMIC SCHOOL KLATEN',
-    biaya: 350000,
-  },
+  tpa: { name: 'TPA Mentari Islamic School', tag: 'TPA MENTARI ISLAMIC SCHOOL KLATEN' },
+  kb: { name: 'KB Mentari Islamic School', tag: 'KB MENTARI ISLAMIC SCHOOL KLATEN' },
+  tk: { name: 'TK Mentari Islamic School', tag: 'TK MENTARI ISLAMIC SCHOOL KLATEN' },
+  sd: { name: 'SD Mentari Islamic School', tag: 'SD MENTARI ISLAMIC SCHOOL KLATEN' },
+  smp: { name: 'SMP Mentari Islamic School', tag: 'SMP MENTARI ISLAMIC SCHOOL KLATEN' },
+  sma: { name: 'SMA Mentari Islamic School', tag: 'SMA MENTARI ISLAMIC SCHOOL KLATEN' },
 };
 
 export default function TagihanPembayaran() {
   const { id } = useParams();
   const location = useLocation();
+  const [searchParams] = useSearchParams();
 
-  // Jika URL /tagihan/MIS-2026-XXXX atau /tagihan/:unit
   const isIdRegNo = id && id.toUpperCase().startsWith('MIS');
-  const candidateId = location.state?.regNo || (isIdRegNo ? id.toUpperCase() : 'MIS-2026-0001');
+  const candidateId = (location.state?.regNo || (isIdRegNo ? id.toUpperCase() : '')).trim();
 
-  // State Integrasi API Tagihan & QRIS BRI
+  const queryToken = searchParams.get('token') || '';
+  const stateToken = location.state?.invoiceToken || '';
+  const storedToken = candidateId ? sessionStorage.getItem(`invoice_token_${candidateId}`) || '' : '';
+  const invoiceToken = queryToken || stateToken || storedToken;
+
+  useEffect(() => {
+    if (queryToken && candidateId) {
+      sessionStorage.setItem(`invoice_token_${candidateId}`, queryToken);
+    }
+  }, [queryToken, candidateId]);
+
   const [tagihanApi, setTagihanApi] = useState(null);
+  const [loadingInitial, setLoadingInitial] = useState(true);
+  const [accessDeniedMsg, setAccessDeniedMsg] = useState('');
+
+  const [activeMethod, setActiveMethod] = useState('QRIS'); // 'QRIS' | 'BRIVA'
+  const [isGeneratingPay, setIsGeneratingPay] = useState(false);
+  const [paymentActionMsg, setPaymentActionMsg] = useState('');
+  const [isChecking, setIsChecking] = useState(false);
+  const [checkMsg, setCheckMsg] = useState('');
+
   const [isUploadingBukti, setIsUploadingBukti] = useState(false);
   const [buktiSuccessMsg, setBuktiSuccessMsg] = useState('');
 
-  // State Voucher
   const [voucherInput, setVoucherInput] = useState('');
-  const [voucherApplied, setVoucherApplied] = useState(null);
+  const [voucherLoading, setVoucherLoading] = useState(false);
   const [voucherError, setVoucherError] = useState('');
+  const [copiedVa, setCopiedVa] = useState(false);
 
-  // Auto-polling status pembayaran & initial fetch
-  useEffect(() => {
-    let intervalId = null;
+  const getTokenHeaders = useCallback(() => {
+    const h = {};
+    if (invoiceToken) h['X-Invoice-Token'] = invoiceToken;
+    return h;
+  }, [invoiceToken]);
 
-    const fetchTagihan = async () => {
-      try {
-        const res = await fetch(`${getBaseApiUrl()}/payment/tagihan/${candidateId}/`);
-        if (res.ok) {
-          const data = await res.json();
-          setTagihanApi(data);
-          if (data.status === 'PAID' || data.status === 'LUNAS') {
-            if (intervalId) clearInterval(intervalId);
-          }
-        }
-      } catch (err) {
-        console.error('Error fetching tagihan:', err);
-      }
-    };
-
-    if (candidateId) {
-      fetchTagihan();
-      // Polling setiap 4 detik untuk otomatis mendeteksi ketika pembayaran sudah lunas
-      intervalId = setInterval(() => {
-        fetchTagihan();
-      }, 4000);
+  const fetchTagihan = useCallback(async () => {
+    if (!candidateId) {
+      setAccessDeniedMsg('Nomor registrasi tagihan tidak ditemukan di URL.');
+      setLoadingInitial(false);
+      return;
     }
+    try {
+      const res = await axiosInstance.get(`/payment/tagihan/${encodeURIComponent(candidateId)}/`, {
+        headers: getTokenHeaders(),
+      });
+      setTagihanApi(res.data);
+      setAccessDeniedMsg('');
+      if (res.data?.metode_pembayaran === 'BRIVA' && res.data?.briva_no && !res.data?.qris_string) {
+        setActiveMethod('BRIVA');
+      }
+    } catch (err) {
+      const st = err.response?.status;
+      if (st === 403) {
+        setAccessDeniedMsg(
+          'Halaman tagihan ini dilindungi demi privasi data calon santri. Silakan login terlebih dahulu ke Portal Calon Siswa untuk melihat invoice Anda.'
+        );
+      } else if (st === 404) {
+        setAccessDeniedMsg(`Tagihan untuk nomor registrasi ${candidateId} tidak ditemukan.`);
+      }
+    } finally {
+      setLoadingInitial(false);
+    }
+  }, [candidateId, getTokenHeaders]);
 
-    return () => {
-      if (intervalId) clearInterval(intervalId);
-    };
-  }, [candidateId]);
+  // Initial fetch + auto-polling setiap 5 detik selama tagihan belum LUNAS
+  useEffect(() => {
+    fetchTagihan();
+    const intervalId = setInterval(() => {
+      setTagihanApi((current) => {
+        if (current && (current.status === 'PAID' || current.status === 'LUNAS')) {
+          return current;
+        }
+        fetchTagihan();
+        return current;
+      });
+    }, 5000);
+
+    return () => clearInterval(intervalId);
+  }, [fetchTagihan]);
 
   const handleUploadBukti = async (file) => {
-    if (!file) return;
+    if (!file || !candidateId) return;
     if (file.size > 2 * 1024 * 1024) {
-      alert('Ukuran file melebihi batas 2 MB.');
+      alert('Ukuran file melebihi batas maksimal 2 MB.');
       return;
     }
 
@@ -114,111 +132,178 @@ export default function TagihanPembayaran() {
     setIsUploadingBukti(true);
     setBuktiSuccessMsg('');
     try {
-      const res = await fetch(`${getBaseApiUrl()}/payment/upload-bukti/${candidateId}/`, {
-        method: 'POST',
-        body: formData
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setTagihanApi((prev) => ({
-          ...(prev || {}),
-          bukti_pembayaran: data.bukti_pembayaran
-        }));
-        setBuktiSuccessMsg('Bukti pembayaran berhasil diunggah!');
-      } else {
-        alert('Gagal mengunggah bukti pembayaran.');
-      }
+      const res = await axiosInstance.post(
+        `/payment/upload-bukti/${encodeURIComponent(candidateId)}/`,
+        formData,
+        {
+          headers: {
+            ...getTokenHeaders(),
+            'Content-Type': 'multipart/form-data',
+          },
+        }
+      );
+      setTagihanApi((prev) => ({
+        ...(prev || {}),
+        bukti_pembayaran: res.data.bukti_pembayaran,
+      }));
+      setBuktiSuccessMsg('Bukti pembayaran berhasil diunggah!');
     } catch (err) {
-      console.error('Error uploading bukti bayar:', err);
-      alert('Koneksi terputus saat mengunggah file.');
+      alert(err.response?.data?.error || 'Gagal mengunggah bukti pembayaran.');
     } finally {
       setIsUploadingBukti(false);
     }
   };
 
-  const unitFromApi = tagihanApi?.pendaftar_unit?.toLowerCase();
-  const currentUnitKey = unitFromApi || (isIdRegNo ? (location.state?.unitId || 'sd') : (id || 'sd')).toLowerCase();
-  const currentUnit = unitConfig[currentUnitKey] || unitConfig['sd'];
-
-  // State data pendaftar (didapat dari navigasi form, API, atau default dummy)
-  const candidateName = location.state?.nama || tagihanApi?.pendaftar_nama || 'Ahmad Zaki Mubarok';
-
-  const kodeUnik = tagihanApi?.kode_unik ?? 158;
-  const biayaPokok = tagihanApi?.biaya_pokok ?? currentUnit.biaya;
-  const isPaid = tagihanApi?.status === 'PAID' || tagihanApi?.status === 'LUNAS';
-
-  // Perhitungan total
-  const potonganVoucher = voucherApplied ? voucherApplied.diskon : 0;
-  const totalTagihan = tagihanApi?.total_tagihan 
-    ? (tagihanApi.total_tagihan - potonganVoucher) 
-    : Math.max(0, biayaPokok - potonganVoucher + kodeUnik);
-
-  const formatRupiah = (number) => {
-    return new Intl.NumberFormat('id-ID', {
-      style: 'currency',
-      currency: 'IDR',
-      minimumFractionDigits: 0,
-    }).format(number);
+  const handleRegeneratePayment = async (metode) => {
+    if (!candidateId) return;
+    setIsGeneratingPay(true);
+    setPaymentActionMsg('');
+    try {
+      const res = await axiosInstance.post(
+        `/payment/regenerate/${encodeURIComponent(candidateId)}/`,
+        { metode },
+        { headers: getTokenHeaders() }
+      );
+      if (res.data?.tagihan) {
+        setTagihanApi(res.data.tagihan);
+      }
+      setPaymentActionMsg(res.data?.message || `Kode ${metode} berhasil dibuat.`);
+    } catch (err) {
+      if (err.response?.data?.tagihan) {
+        setTagihanApi(err.response.data.tagihan);
+      }
+      setPaymentActionMsg(
+        err.response?.data?.error || `Gagal membuat kode ${metode} dari BRI SNAP.`
+      );
+    } finally {
+      setIsGeneratingPay(false);
+    }
   };
 
-  const handleApplyVoucher = (e) => {
+  const handleCekPembayaran = async () => {
+    if (!candidateId) return;
+    setIsChecking(true);
+    setCheckMsg('');
+    try {
+      const res = await axiosInstance.post(
+        `/payment/cek-pembayaran/${encodeURIComponent(candidateId)}/`,
+        { metode: activeMethod },
+        { headers: getTokenHeaders() }
+      );
+      if (res.data?.status === 'PAID') {
+        setTagihanApi((prev) => ({ ...(prev || {}), status: 'PAID' }));
+      }
+      setCheckMsg(res.data?.message || 'Status pembayaran telah diperbarui.');
+    } catch (err) {
+      setCheckMsg(err.response?.data?.message || 'Gagal memeriksa status ke server BRI.');
+    } finally {
+      setIsChecking(false);
+    }
+  };
+
+  const handleApplyVoucher = async (e) => {
     e.preventDefault();
     setVoucherError('');
-
     const code = voucherInput.trim().toUpperCase();
     if (!code) {
       setVoucherError('Silakan masukkan kode voucher.');
       return;
     }
 
-    if (code === 'MISHEMAT' || code === 'DISKON50' || code === 'BEASISWA') {
-      setVoucherApplied({
-        code: code,
-        diskon: 50000,
-      });
-      setVoucherError('');
-    } else {
-      setVoucherApplied({
-        code: code,
-        diskon: 25000,
-      });
-      setVoucherError('');
+    setVoucherLoading(true);
+    try {
+      const res = await axiosInstance.post(
+        `/payment/apply-voucher/${encodeURIComponent(candidateId)}/`,
+        { action: 'apply', kode_voucher: code },
+        { headers: getTokenHeaders() }
+      );
+      if (res.data?.tagihan) {
+        setTagihanApi(res.data.tagihan);
+      }
+      setVoucherInput('');
+    } catch (err) {
+      setVoucherError(err.response?.data?.error || 'Kode voucher tidak valid.');
+    } finally {
+      setVoucherLoading(false);
     }
   };
 
-  const handleRemoveVoucher = () => {
-    setVoucherApplied(null);
-    setVoucherInput('');
+  const handleRemoveVoucher = async () => {
     setVoucherError('');
-  };
-
-  const handleCekPembayaran = async () => {
-    setIsChecking(true);
+    setVoucherLoading(true);
     try {
-      const res = await fetch(`${getBaseApiUrl()}/payment/cek-pembayaran/${candidateId}/`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-      });
-      if (res.ok) {
-        setTagihanApi((prev) => ({
-          ...(prev || {}),
-          status: 'PAID',
-        }));
-      } else {
-        // Fallback simulasi jika diuji menggunakan ID dummy langsung dari URL
-        setTagihanApi((prev) => ({
-          ...(prev || {}),
-          status: 'PAID',
-        }));
+      const res = await axiosInstance.post(
+        `/payment/apply-voucher/${encodeURIComponent(candidateId)}/`,
+        { action: 'remove' },
+        { headers: getTokenHeaders() }
+      );
+      if (res.data?.tagihan) {
+        setTagihanApi(res.data.tagihan);
       }
     } catch (err) {
-      console.error('Error checking payment:', err);
+      setVoucherError(err.response?.data?.error || 'Gagal menghapus voucher.');
     } finally {
-      setIsChecking(false);
+      setVoucherLoading(false);
     }
   };
+
+  const formatRupiah = (number) =>
+    new Intl.NumberFormat('id-ID', {
+      style: 'currency',
+      currency: 'IDR',
+      minimumFractionDigits: 0,
+    }).format(number || 0);
+
+  if (loadingInitial) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-slate-100 gap-3 text-slate-600">
+        <FaSpinner className="animate-spin text-3xl text-primary" />
+        <p className="text-sm font-semibold">Memuat data tagihan resmi PPDB...</p>
+      </div>
+    );
+  }
+
+  if (accessDeniedMsg) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-100 p-4">
+        <div className="max-w-md w-full bg-white rounded-3xl shadow-xl border border-slate-200 p-8 text-center space-y-5">
+          <div className="w-16 h-16 rounded-2xl bg-amber-100 text-amber-700 mx-auto flex items-center justify-center text-2xl">
+            <FaLock />
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-xl font-black text-slate-900">Akses Invoice Terlindungi</h2>
+            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">{accessDeniedMsg}</p>
+          </div>
+          <div className="flex flex-col gap-2.5">
+            <Link
+              to="/login"
+              className="w-full py-3 rounded-xl bg-primary hover:bg-emerald-900 text-white font-bold text-sm transition-all"
+            >
+              Login ke Portal Calon Siswa
+            </Link>
+            <Link
+              to="/"
+              className="w-full py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-xs transition-all"
+            >
+              ← Kembali ke Beranda
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const unitFromApi = tagihanApi?.pendaftar_unit?.toLowerCase();
+  const currentUnitKey = unitFromApi || (location.state?.unitId || 'sd').toLowerCase();
+  const currentUnit = unitConfig[currentUnitKey] || unitConfig.sd;
+
+  const candidateName = tagihanApi?.pendaftar_nama || location.state?.nama || '-';
+  const kodeUnik = tagihanApi?.kode_unik ?? 0;
+  const biayaPokok = tagihanApi?.biaya_pokok ?? 0;
+  const potonganVoucher = tagihanApi?.potongan_voucher ?? 0;
+  const totalTagihan = tagihanApi?.total_tagihan ?? Math.max(0, biayaPokok - potonganVoucher + kodeUnik);
+  const isPaid = tagihanApi?.status === 'PAID' || tagihanApi?.status === 'LUNAS';
+  const isProductionBri = Boolean(tagihanApi?.is_production);
 
   return (
     <div
@@ -228,23 +313,15 @@ export default function TagihanPembayaran() {
         backgroundSize: '22px 22px',
       }}
     >
-      {/* Ambient background soft glow */}
       <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-full max-w-6xl h-96 bg-emerald-200/30 blur-3xl rounded-full pointer-events-none -z-0"></div>
 
-      {/* ==============================================================
-          THE EXPANDED MASTER CARD (Lebar, Elegan, Lega, & Tidak Berdempetan)
-          ============================================================== */}
       <div className="bg-white rounded-3xl shadow-2xl shadow-emerald-950/15 border border-emerald-100/90 overflow-hidden flex flex-col lg:flex-row w-full max-w-5xl xl:max-w-6xl relative z-10 transition-all">
-
-        {/* PANEL KIRI (HIJAU EMERALD - IDENTITAS RESMI PORTAL) */}
+        {/* PANEL KIRI */}
         <div className="lg:w-[35%] bg-gradient-to-br from-emerald-950 via-primary to-emerald-800 text-white p-8 sm:p-10 flex flex-col justify-between relative overflow-hidden shrink-0">
-          
-          {/* Subtle decorative circles */}
           <div className="absolute top-0 right-0 w-56 h-56 bg-white/5 rounded-full blur-2xl pointer-events-none -mr-16 -mt-16"></div>
           <div className="absolute bottom-0 left-0 w-56 h-56 bg-emerald-400/10 rounded-full blur-2xl pointer-events-none -ml-16 -mb-16"></div>
 
           <div className="relative z-10 space-y-8">
-            {/* Header Brand */}
             <div className="flex items-center gap-3.5">
               <div className="w-12 h-12 bg-white/10 backdrop-blur-xs rounded-2xl border border-white/20 flex items-center justify-center shadow-inner shrink-0">
                 <FaBuilding className="text-secondary text-2xl" />
@@ -259,27 +336,25 @@ export default function TagihanPembayaran() {
               </div>
             </div>
 
-            {/* Headline */}
             <div className="space-y-3">
               <div className="inline-block px-3 py-1 rounded-full text-[11px] font-bold bg-white/10 text-emerald-200 border border-white/15">
-                Konfirmasi Administrasi
+                BRI SNAP Open API
               </div>
               <h1 className="text-2xl sm:text-3xl font-black text-white leading-snug tracking-tight">
-                Selamat Datang di Portal Pendaftaran Mentari Islamic School
+                Pembayaran Pendaftaran Resmi
               </h1>
               <p className="text-sm text-emerald-100/90 leading-relaxed font-normal">
-                Sistem pendaftaran dan penerimaan santri baru terpadu untuk seluruh unit pendidikan di Mentari Islamic School Klaten.
+                Sistem pembayaran terintegrasi Bank Rakyat Indonesia (QRIS Dinamis & BRIVA) dengan verifikasi otomatis real-time.
               </p>
             </div>
 
-            {/* Checklist */}
             <ul className="space-y-4 pt-2">
               <li className="flex items-center gap-3.5">
                 <div className="w-7 h-7 rounded-full bg-emerald-500/25 border border-emerald-400/30 flex items-center justify-center shrink-0">
                   <FaCheckCircle className="text-secondary text-sm" />
                 </div>
                 <span className="text-sm font-semibold text-emerald-50">
-                  Pembayaran QRIS BRI Terintegrasi
+                  QRIS MPM & Virtual Account BRIVA
                 </span>
               </li>
               <li className="flex items-center gap-3.5">
@@ -287,7 +362,7 @@ export default function TagihanPembayaran() {
                   <FaCheckCircle className="text-secondary text-sm" />
                 </div>
                 <span className="text-sm font-semibold text-emerald-50">
-                  Verifikasi Otomatis Real-Time
+                  Tanda Tangan Digital RSA-SHA256 & HMAC
                 </span>
               </li>
               <li className="flex items-center gap-3.5">
@@ -295,13 +370,12 @@ export default function TagihanPembayaran() {
                   <FaCheckCircle className="text-secondary text-sm" />
                 </div>
                 <span className="text-sm font-semibold text-emerald-50">
-                  Notifikasi WhatsApp Resmi
+                  Rekonsiliasi & Webhook Real-Time
                 </span>
               </li>
             </ul>
           </div>
 
-          {/* Bottom Link ke Beranda */}
           <div className="pt-8 relative z-10 border-t border-emerald-800/60 mt-8">
             <Link
               to="/"
@@ -313,11 +387,9 @@ export default function TagihanPembayaran() {
           </div>
         </div>
 
-        {/* PANEL KANAN (PUTIH - RINCIAN TAGIHAN & PEMBAYARAN LEGA & LEBAR) */}
+        {/* PANEL KANAN */}
         <div className="lg:w-[65%] bg-white p-7 sm:p-10 lg:p-12 flex flex-col justify-between space-y-7">
-          
           <div className="space-y-6">
-            {/* Header Tagihan */}
             <div className="border-b border-gray-100 pb-5">
               <div className="flex items-center gap-2 text-primary font-bold text-xs uppercase tracking-wider mb-1">
                 <FaFileInvoiceDollar className="text-secondary text-sm" />
@@ -327,11 +399,11 @@ export default function TagihanPembayaran() {
                 Tagihan Pendaftaran
               </h2>
               <p className="text-xs sm:text-sm text-gray-500 mt-1">
-                Status dan detail instruksi pembayaran pendaftaran calon santri baru
+                Status dan instruksi pembayaran resmi PPDB Mentari Islamic School
               </p>
             </div>
 
-            {/* Sub-Card 1: Detail Calon Siswa & Status Badge (Spacious) */}
+            {/* Detail Calon Siswa */}
             <div className="bg-slate-50/90 border border-slate-200/90 rounded-2xl p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
                 <span className="text-xs font-black uppercase tracking-wider text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-md inline-block">
@@ -360,13 +432,13 @@ export default function TagihanPembayaran() {
               </div>
             </div>
 
-            {/* Sub-Card 2: DETAIL BIAYA (Lega & Proporsional) */}
+            {/* Rincian Biaya */}
             <div className="bg-slate-50/70 border border-slate-200/80 rounded-2xl p-5 sm:p-6 space-y-4">
               <div className="flex items-center justify-between pb-2 border-b border-gray-200/70">
                 <h4 className="text-xs font-black uppercase tracking-wider text-gray-500">
                   DETAIL BIAYA
                 </h4>
-                <span className="text-xs text-gray-500">Gelombang 1 (2026/2027)</span>
+                <span className="text-xs text-gray-500">Tahun Ajaran 2026/2027</span>
               </div>
 
               <div className="space-y-3 text-sm">
@@ -377,29 +449,25 @@ export default function TagihanPembayaran() {
 
                 <div className="flex justify-between items-center text-gray-700">
                   <span className="text-gray-500 text-xs sm:text-sm">
-                    Kode Unik <span className="text-xs text-gray-400">(ditambahkan sebagai verifikator)</span>
+                    Kode Unik <span className="text-xs text-gray-400">(verifikator rekonsiliasi)</span>
                   </span>
-                  <span className="font-mono font-bold text-emerald-700">
-                    + Rp {kodeUnik}
-                  </span>
+                  <span className="font-mono font-bold text-emerald-700">+ Rp {kodeUnik}</span>
                 </div>
 
-                {voucherApplied && (
+                {potonganVoucher > 0 && tagihanApi?.kode_voucher && (
                   <div className="flex justify-between items-center text-emerald-800 bg-emerald-50 px-3 py-2 rounded-xl border border-emerald-200 text-xs sm:text-sm font-semibold">
                     <span className="flex items-center gap-2">
                       <FaTag className="text-xs text-emerald-600" />
-                      Diskon Potongan Voucher ({voucherApplied.code})
+                      Diskon Voucher ({tagihanApi.kode_voucher})
                     </span>
-                    <span className="font-mono font-bold">
-                      - {formatRupiah(voucherApplied.diskon)}
-                    </span>
+                    <span className="font-mono font-bold">- {formatRupiah(potonganVoucher)}</span>
                   </div>
                 )}
 
                 <div className="pt-3 border-t border-gray-200 flex justify-between items-center">
                   <div>
                     <span className="font-extrabold text-gray-900 text-base sm:text-lg block">Total Tagihan</span>
-                    <span className="text-xs text-gray-500">Nominal otomatis tertera pada QRIS</span>
+                    <span className="text-xs text-gray-500">Nominal otomatis tertera pada QRIS / BRIVA</span>
                   </div>
                   <span className="font-black text-2xl sm:text-3xl text-indigo-700 font-mono tracking-tight">
                     {formatRupiah(totalTagihan)}
@@ -408,107 +476,209 @@ export default function TagihanPembayaran() {
               </div>
             </div>
 
-            {/* Sub-Card 3: Punya Kode Voucher? (Form Luas) */}
-            <div className="bg-slate-50/70 border border-slate-200/80 rounded-2xl p-5 sm:p-6 space-y-3">
-              <div>
-                <h4 className="font-bold text-gray-900 text-sm sm:text-base">
-                  Punya Kode Voucher?
-                </h4>
-                <p className="text-xs text-gray-500 mt-0.5">
-                  Masukkan kode voucher untuk mendapatkan potongan biaya pendaftaran.
-                </p>
-              </div>
+            {/* Voucher Server-Verified */}
+            {!isPaid && (
+              <div className="bg-slate-50/70 border border-slate-200/80 rounded-2xl p-5 sm:p-6 space-y-3">
+                <div>
+                  <h4 className="font-bold text-gray-900 text-sm sm:text-base">
+                    Punya Kode Voucher?
+                  </h4>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    Masukkan kode voucher resmi dari panitia PPDB (divalidasi server dan otomatis memperbarui QRIS).
+                  </p>
+                </div>
 
-              {voucherApplied ? (
-                <div className="flex items-center justify-between bg-white px-4 py-3 rounded-xl border border-emerald-300 shadow-2xs">
-                  <span className="text-xs sm:text-sm font-bold text-emerald-800 flex items-center gap-2">
-                    <FaCheck className="text-emerald-600" />
-                    Voucher <span className="font-mono bg-emerald-100 px-2 py-0.5 rounded">{voucherApplied.code}</span> aktif (-{formatRupiah(voucherApplied.diskon)})
+                {tagihanApi?.kode_voucher ? (
+                  <div className="flex items-center justify-between bg-white px-4 py-3 rounded-xl border border-emerald-300 shadow-2xs">
+                    <span className="text-xs sm:text-sm font-bold text-emerald-800 flex items-center gap-2">
+                      <FaCheck className="text-emerald-600" />
+                      Voucher <span className="font-mono bg-emerald-100 px-2 py-0.5 rounded">{tagihanApi.kode_voucher}</span> aktif (-{formatRupiah(potonganVoucher)})
+                    </span>
+                    <button
+                      type="button"
+                      disabled={voucherLoading}
+                      onClick={handleRemoveVoucher}
+                      className="text-xs font-bold text-red-500 hover:text-red-700 underline cursor-pointer disabled:opacity-50"
+                    >
+                      Hapus Voucher
+                    </button>
+                  </div>
+                ) : (
+                  <form onSubmit={handleApplyVoucher} className="flex flex-col sm:flex-row gap-3">
+                    <input
+                      type="text"
+                      value={voucherInput}
+                      onChange={(e) => setVoucherInput(e.target.value)}
+                      placeholder="MASUKKAN KODE VOUCHER"
+                      className="flex-1 uppercase font-mono text-sm bg-white border border-gray-300 rounded-xl px-4 py-3 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100 outline-none transition-all placeholder:text-gray-400"
+                    />
+                    <button
+                      type="submit"
+                      disabled={voucherLoading}
+                      className="bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold px-7 py-3 rounded-xl text-sm transition-all cursor-pointer shadow-sm hover:shadow shrink-0 disabled:opacity-50"
+                    >
+                      {voucherLoading ? 'Memeriksa...' : 'Gunakan'}
+                    </button>
+                  </form>
+                )}
+
+                {voucherError && <p className="text-xs font-semibold text-red-600">{voucherError}</p>}
+              </div>
+            )}
+
+            {/* Metode Pembayaran BRI SNAP: QRIS & BRIVA */}
+            {!isPaid && (
+              <div className="bg-slate-50/80 border border-slate-200/90 rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h4 className="font-black text-indigo-700 text-xs uppercase tracking-wider flex items-center gap-2">
+                    <FaQrcode className="text-sm" />
+                    <span>Gateway Pembayaran BRI SNAP</span>
+                  </h4>
+                  <span
+                    className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                      isProductionBri
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-blue-100 text-blue-800'
+                    }`}
+                  >
+                    {isProductionBri ? 'BRI SNAP Production' : 'BRI Sandbox Environment'}
                   </span>
+                </div>
+
+                {/* Switcher QRIS vs BRIVA */}
+                <div className="grid grid-cols-2 gap-2 p-1 bg-slate-200/70 rounded-xl">
                   <button
                     type="button"
-                    onClick={handleRemoveVoucher}
-                    className="text-xs font-bold text-red-500 hover:text-red-700 underline cursor-pointer"
+                    onClick={() => setActiveMethod('QRIS')}
+                    className={`py-2.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                      activeMethod === 'QRIS'
+                        ? 'bg-white text-indigo-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
                   >
-                    Hapus Voucher
+                    <FaQrcode />
+                    <span>QRIS Dinamis</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveMethod('BRIVA')}
+                    className={`py-2.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                      activeMethod === 'BRIVA'
+                        ? 'bg-white text-indigo-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    <FaUniversity />
+                    <span>Virtual Account (BRIVA)</span>
                   </button>
                 </div>
-              ) : (
-                <form onSubmit={handleApplyVoucher} className="flex flex-col sm:flex-row gap-3">
-                  <input
-                    type="text"
-                    value={voucherInput}
-                    onChange={(e) => setVoucherInput(e.target.value)}
-                    placeholder="MASUKKAN KODE VOUCHER"
-                    className="flex-1 uppercase font-mono text-sm bg-white border border-gray-300 rounded-xl px-4 py-3 focus:border-indigo-600 focus:ring-2 focus:ring-indigo-100 outline-none transition-all placeholder:text-gray-400"
-                  />
-                  <button
-                    type="submit"
-                    className="bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold px-7 py-3 rounded-xl text-sm transition-all cursor-pointer shadow-sm hover:shadow shrink-0"
-                  >
-                    Gunakan
-                  </button>
-                </form>
-              )}
 
-              {voucherError && (
-                <p className="text-xs font-semibold text-red-500">{voucherError}</p>
-              )}
-            </div>
-
-            {/* Sub-Card 4: Pembayaran QRIS BRI */}
-            <div className="bg-slate-50/80 border border-slate-200/90 rounded-2xl p-5 sm:p-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <h4 className="font-black text-indigo-700 text-xs uppercase tracking-wider flex items-center gap-2">
-                  <FaQrcode className="text-sm" />
-                  <span>Pembayaran QRIS BRI (Otomatis)</span>
-                </h4>
-                <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800">
-                  BRI Sandbox API
-                </span>
-              </div>
-
-              <div className="text-center p-4 bg-white border border-slate-200 rounded-xl">
-                {tagihanApi?.qris_string ? (
-                  <>
-                    <QRCodeSVG
-                      value={tagihanApi.qris_string}
-                      size={200}
-                      className="mx-auto"
-                    />
-                    <p className="mt-2 text-xs text-gray-500">
-                      Scan QRIS ini dengan aplikasi M-Banking atau E-Wallet Anda
-                    </p>
-                  </>
+                {activeMethod === 'QRIS' ? (
+                  <div className="text-center p-5 bg-white border border-slate-200 rounded-xl space-y-3">
+                    {tagihanApi?.qris_string ? (
+                      <>
+                        <QRCodeSVG value={tagihanApi.qris_string} size={200} className="mx-auto" />
+                        <p className="text-xs text-gray-600 font-medium">
+                          Scan QRIS ini menggunakan BRImo, m-Banking Bank lain, GoPay, OVO, DANA, atau ShopeePay.
+                        </p>
+                        <button
+                          type="button"
+                          disabled={isGeneratingPay}
+                          onClick={() => handleRegeneratePayment('QRIS')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          <FaSyncAlt className={isGeneratingPay ? 'animate-spin' : ''} />
+                          <span>Buat Ulang QRIS</span>
+                        </button>
+                      </>
+                    ) : (
+                      <div className="flex flex-col items-center justify-center p-5 bg-amber-50 border border-amber-200 rounded-xl space-y-3">
+                        <FaExclamationTriangle className="text-amber-500 text-3xl" />
+                        <div className="space-y-1">
+                          <p className="text-sm font-bold text-amber-950">QRIS Belum Tersedia</p>
+                          <p className="text-xs text-amber-800 max-w-md">
+                            Kode QRIS belum berhasil dimuat dari BRI SNAP atau perlu dibuat ulang setelah konfigurasi Sandbox/Production diaktifkan.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={isGeneratingPay}
+                          onClick={() => handleRegeneratePayment('QRIS')}
+                          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          <FaSyncAlt className={isGeneratingPay ? 'animate-spin' : ''} />
+                          <span>{isGeneratingPay ? 'Membuat QRIS BRI...' : 'Generate QRIS BRI Sekarang'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 ) : (
-                  <div className="flex flex-col items-center justify-center p-6 bg-red-50 border border-red-200 rounded-xl">
-                    <FaExclamationTriangle className="text-red-500 text-3xl mb-2" />
-                    <p className="text-sm font-bold text-red-900">Gagal Memuat QRIS</p>
-                    <p className="text-xs text-red-700 text-center mt-1">
-                      Koneksi ke server BRI sedang mengalami gangguan atau kredensial Sandbox belum dikonfigurasi. Silakan refresh halaman atau coba beberapa saat lagi.
-                    </p>
+                  <div className="p-5 bg-white border border-slate-200 rounded-xl space-y-4">
+                    {tagihanApi?.briva_no ? (
+                      <div className="space-y-3 text-center">
+                        <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                          Nomor Virtual Account BRI (BRIVA)
+                        </p>
+                        <div className="inline-flex items-center gap-3 px-5 py-3 bg-indigo-50 border border-indigo-200 rounded-xl">
+                          <span className="font-mono text-xl sm:text-2xl font-black text-indigo-800 tracking-wider">
+                            {tagihanApi.briva_no}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(tagihanApi.briva_no);
+                              setCopiedVa(true);
+                              setTimeout(() => setCopiedVa(false), 2000);
+                            }}
+                            className="p-2 rounded-lg bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-100 cursor-pointer"
+                            title="Salin Nomor BRIVA"
+                          >
+                            {copiedVa ? <FaCheck className="text-emerald-600" /> : <FaCopy />}
+                          </button>
+                        </div>
+                        <p className="text-xs text-slate-600">
+                          Transfer tepat sebesar <strong>{formatRupiah(totalTagihan)}</strong> melalui BRImo (Menu BRIVA) atau ATM BRI.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="text-center space-y-3 p-4 bg-slate-50 rounded-xl border border-slate-200">
+                        <p className="text-xs text-slate-600">
+                          Klik tombol di bawah untuk membuat nomor Virtual Account BRI (BRIVA) khusus transaksi ini.
+                        </p>
+                        <button
+                          type="button"
+                          disabled={isGeneratingPay}
+                          onClick={() => handleRegeneratePayment('BRIVA')}
+                          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          <FaUniversity />
+                          <span>{isGeneratingPay ? 'Menghubungi BRI...' : 'Buat Nomor BRIVA'}</span>
+                        </button>
+                      </div>
+                    )}
                   </div>
                 )}
-              </div>
-            </div>
 
-            {/* Sub-Card: Upload Bukti Pembayaran (Manual) */}
+                {paymentActionMsg && (
+                  <p className="text-xs font-semibold text-slate-700 bg-white px-3 py-2 rounded-lg border border-slate-200">
+                    {paymentActionMsg}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* Upload Bukti Pembayaran Manual */}
             <div className="bg-white border border-slate-200/90 rounded-2xl p-5 sm:p-6 space-y-3.5 shadow-xs">
               <div className="flex items-center justify-between">
                 <h4 className="font-black text-slate-800 text-xs uppercase tracking-wider flex items-center gap-2">
                   <FaFileUpload className="text-secondary text-sm" />
-                  <span>Upload Bukti Pembayaran (Manual)</span>
+                  <span>Upload Bukti Pembayaran (Manual / Cadangan)</span>
                 </h4>
                 <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-600 border border-slate-200">
-                  Struk / Transfer
+                  JPG / PNG / PDF (Maks 2MB)
                 </span>
               </div>
 
-              <p className="text-xs text-slate-500 leading-relaxed">
-                Jika telah melakukan transfer atau scan QRIS, unggah bukti transfer/struk pembayaran Anda di sini untuk pencatatan dan pencetakan bukti kuitansi resmi.
-              </p>
-
-              {/* Upload Input & Preview */}
               <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
                 <label
                   className={`flex-1 flex items-center justify-center gap-2 px-4 py-3 rounded-xl border-2 border-dashed ${
@@ -572,29 +742,7 @@ export default function TagihanPembayaran() {
               )}
             </div>
 
-            {/* Sub-Card 5: PENTING Alert */}
-            <div className="bg-amber-50/90 border border-amber-200 rounded-2xl p-5 text-xs sm:text-sm text-amber-900 space-y-2 leading-relaxed">
-              <div className="font-extrabold flex items-center gap-2 text-amber-950 uppercase tracking-wide">
-                <FaExclamationTriangle className="text-amber-600 text-sm" />
-                PENTING:
-              </div>
-              <ul className="space-y-1.5 pl-1 text-xs sm:text-sm">
-                <li>
-                  • Scan kode QRIS di atas menggunakan BRImo, BCA Mobile, Mandiri Livin, GoPay, OVO, DANA, atau ShopeePay.
-                </li>
-                <li>
-                  • Sistem akan secara otomatis mendeteksi dan memverifikasi pembayaran yang berhasil masuk ke QRIS Bank PKBM Mentari.
-                </li>
-                <li>
-                  • Unggah bukti transfer/struk pembayaran pada form di atas untuk kemudahan arsip dan pencetakan bukti kuitansi di Portal Siswa.
-                </li>
-                <li>
-                  • Simpan Nomor Registrasi <span className="font-mono font-bold text-amber-950">{candidateId}</span> dan NIK santri untuk login ke Portal Calon Siswa setelah pembayaran lunas.
-                </li>
-              </ul>
-            </div>
-
-            {/* Sub-Card 6: Status Pembayaran Otomatis (Tanpa Tombol Cek Manual) */}
+            {/* Status Pembayaran + Tombol Cek Real BRI SNAP */}
             <div className="space-y-4">
               {isPaid ? (
                 <div className="p-6 bg-emerald-50 border-2 border-emerald-300 rounded-2xl text-center space-y-3">
@@ -609,7 +757,8 @@ export default function TagihanPembayaran() {
                       Pembayaran Berhasil Diverifikasi!
                     </p>
                     <p className="text-xs text-emerald-800 mt-1">
-                      Alhamdulillah, tagihan pendaftaran untuk Nomor Registrasi <span className="font-mono font-bold">{candidateId}</span> telah tercatat LUNAS.
+                      Alhamdulillah, tagihan pendaftaran untuk Nomor Registrasi{' '}
+                      <span className="font-mono font-bold">{candidateId}</span> telah tercatat LUNAS.
                     </p>
                   </div>
                   <div className="pt-2">
@@ -623,7 +772,7 @@ export default function TagihanPembayaran() {
                   </div>
                 </div>
               ) : (
-                <div className="p-5 bg-amber-50/70 border border-amber-300/80 rounded-2xl flex items-center justify-between gap-3 text-amber-900">
+                <div className="p-5 bg-amber-50/70 border border-amber-300/80 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-4 text-amber-900">
                   <div className="flex items-center gap-3">
                     <div className="w-9 h-9 rounded-full bg-amber-100 text-amber-600 flex items-center justify-center shrink-0">
                       <FaClock className="text-base animate-spin" />
@@ -633,17 +782,30 @@ export default function TagihanPembayaran() {
                         Status: MENUNGGU PEMBAYARAN
                       </span>
                       <p className="text-xs text-amber-800">
-                        Sistem sedang memantau pembayaran dari Bank / E-Wallet secara otomatis...
+                        Sistem memantau webhook BRI SNAP secara otomatis setiap beberapa detik.
                       </p>
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    disabled={isChecking}
+                    onClick={handleCekPembayaran}
+                    className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-xs cursor-pointer shrink-0 disabled:opacity-50 inline-flex items-center justify-center gap-2"
+                  >
+                    <FaSyncAlt className={isChecking ? 'animate-spin' : ''} />
+                    <span>{isChecking ? 'Mengecek ke BRI...' : 'Cek Status Pembayaran'}</span>
+                  </button>
                 </div>
               )}
-            </div>
 
+              {checkMsg && !isPaid && (
+                <p className="text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-200 px-3.5 py-2.5 rounded-xl">
+                  {checkMsg}
+                </p>
+              )}
+            </div>
           </div>
 
-          {/* Footer Back Link */}
           <div className="pt-6 border-t border-gray-100 text-center">
             <Link
               to="/"
@@ -652,9 +814,7 @@ export default function TagihanPembayaran() {
               ← Kembali ke Halaman Utama
             </Link>
           </div>
-
         </div>
-
       </div>
     </div>
   );

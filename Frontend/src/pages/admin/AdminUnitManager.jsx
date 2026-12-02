@@ -1,4 +1,4 @@
-import { getBaseApiUrl, getBackendOrigin } from '../../api/axiosInstance';
+import axiosInstance from '../../api/axiosInstance';
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -92,11 +92,10 @@ export default function AdminUnitManager() {
   // Fetch list of all units
   const fetchUnitsList = async () => {
     try {
-      const res = await fetch(`${getBaseApiUrl()}/units/`);
-      if (res.ok) {
-        const data = await res.json();
-        setUnits(data);
-        return data;
+      const res = await axiosInstance.get('/units/');
+      if (Array.isArray(res.data)) {
+        setUnits(res.data);
+        return res.data;
       }
     } catch (err) {
       console.error('Error fetching units list:', err);
@@ -109,23 +108,21 @@ export default function AdminUnitManager() {
     if (!kode) return;
     setLoading(true);
     try {
-      const res = await fetch(`${getBaseApiUrl()}/units/${kode}/`);
-      if (res.ok) {
-        const data = await res.json();
-        setUnitData(data);
-        setFormData({
-          nama: data.nama || '',
-          kategori_label: data.kategori_label || '',
-          lokasi_kampus: data.lokasi_kampus || '',
-          deskripsi_singkat: data.deskripsi_singkat || '',
+      const res = await axiosInstance.get(`/units/${encodeURIComponent(kode)}/`);
+      const data = res.data;
+      setUnitData(data);
+      setFormData({
+        nama: data.nama || '',
+        kategori_label: data.kategori_label || '',
+        lokasi_kampus: data.lokasi_kampus || '',
+        deskripsi_singkat: data.deskripsi_singkat || '',
           profil_lembaga: data.profil_lembaga || '',
           is_active: data.is_active ?? true,
           syarat_pendaftaran: Array.isArray(data.syarat_pendaftaran) ? data.syarat_pendaftaran : [],
           berkas_pendaftaran: (data.berkas_pendaftaran && typeof data.berkas_pendaftaran === 'object')
             ? { ...DEFAULT_BERKAS_CONFIG, ...data.berkas_pendaftaran }
             : DEFAULT_BERKAS_CONFIG,
-        });
-      }
+      });
     } catch (err) {
       console.error('Error fetching unit:', err);
     } finally {
@@ -246,22 +243,13 @@ export default function AdminUnitManager() {
     e.preventDefault();
     setIsSaving(true);
     try {
-      const res = await fetch(`${getBaseApiUrl()}/units/${activeKode}/`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(formData),
-      });
-
-      if (res.ok) {
-        triggerNotification(`Perubahan data unit "${formData.nama}" berhasil disimpan!`);
-        fetchUnit(activeKode);
-        fetchUnitsList();
-      } else {
-        alert('Gagal menyimpan perubahan unit.');
-      }
+      await axiosInstance.patch(`/units/${encodeURIComponent(activeKode)}/`, formData);
+      triggerNotification(`Perubahan data unit "${formData.nama}" berhasil disimpan!`);
+      fetchUnit(activeKode);
+      fetchUnitsList();
     } catch (err) {
       console.error('Save error:', err);
-      alert('Terjadi kesalahan koneksi.');
+      alert(err.response?.data?.detail || 'Gagal menyimpan perubahan unit.');
     } finally {
       setIsSaving(false);
     }
@@ -287,38 +275,29 @@ export default function AdminUnitManager() {
         urutan: units.length + 1
       };
 
-      const res = await fetch(`${getBaseApiUrl()}/units/`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+      const res = await axiosInstance.post('/units/', payload);
+      const created = res.data;
+      setIsAddUnitModalOpen(false);
+      setNewUnitForm({
+        nama: '',
+        kode: '',
+        kategori_label: '',
+        lokasi_kampus: KAMPUS_OPTIONS[0],
+        deskripsi_singkat: '',
+        profil_lembaga: '',
+        is_active: true
       });
 
-      if (res.ok) {
-        const created = await res.json();
-        setIsAddUnitModalOpen(false);
-        setNewUnitForm({
-          nama: '',
-          kode: '',
-          kategori_label: '',
-          lokasi_kampus: KAMPUS_OPTIONS[0],
-          deskripsi_singkat: '',
-          profil_lembaga: '',
-          is_active: true
-        });
-
-        triggerNotification(`Unit pendidikan "${created.nama}" berhasil ditambahkan!`);
-        await fetchUnitsList();
-        const createdKode = created.kode?.toLowerCase();
-        setActiveKode(createdKode);
-        setSearchParams({ kode: createdKode });
-        fetchUnit(createdKode);
-      } else {
-        const errData = await res.json().catch(() => ({}));
-        alert(`Gagal menambah unit: ${JSON.stringify(errData)}`);
-      }
+      triggerNotification(`Unit pendidikan "${created.nama}" berhasil ditambahkan!`);
+      await fetchUnitsList();
+      const createdKode = created.kode?.toLowerCase();
+      setActiveKode(createdKode);
+      setSearchParams({ kode: createdKode });
+      fetchUnit(createdKode);
     } catch (err) {
       console.error('Create unit error:', err);
-      alert('Terjadi kesalahan koneksi saat menambah unit baru.');
+      const errData = err.response?.data || {};
+      alert(`Gagal menambah unit: ${errData.detail || JSON.stringify(errData)}`);
     }
   };
 
@@ -329,27 +308,20 @@ export default function AdminUnitManager() {
     if (!window.confirm(confirmMsg)) return;
 
     try {
-      const res = await fetch(`${getBaseApiUrl()}/units/${unitData.kode}/`, {
-        method: 'DELETE'
-      });
-
-      if (res.ok || res.status === 204) {
-        triggerNotification(`Unit pendidikan "${unitData.nama}" berhasil dihapus!`);
-        const updatedList = await fetchUnitsList();
-        if (updatedList && updatedList.length > 0) {
-          const nextKode = updatedList[0].kode?.toLowerCase();
-          setActiveKode(nextKode);
-          setSearchParams({ kode: nextKode });
-          fetchUnit(nextKode);
-        } else {
-          setUnitData(null);
-        }
+      await axiosInstance.delete(`/units/${encodeURIComponent(unitData.kode)}/`);
+      triggerNotification(`Unit pendidikan "${unitData.nama}" berhasil dihapus!`);
+      const updatedList = await fetchUnitsList();
+      if (updatedList && updatedList.length > 0) {
+        const nextKode = updatedList[0].kode?.toLowerCase();
+        setActiveKode(nextKode);
+        setSearchParams({ kode: nextKode });
+        fetchUnit(nextKode);
       } else {
-        alert('Gagal menghapus unit pendidikan.');
+        setUnitData(null);
       }
     } catch (err) {
       console.error('Delete unit error:', err);
-      alert('Terjadi kesalahan koneksi saat menghapus unit.');
+      alert('Gagal menghapus unit pendidikan.');
     }
   };
 
@@ -385,36 +357,27 @@ export default function AdminUnitManager() {
     if (!unitData) return;
 
     try {
-      const url = editingWave
-        ? `${getBaseApiUrl()}/gelombang/${editingWave.id}/`
-        : `${getBaseApiUrl()}/gelombang/`;
-      const method = editingWave ? 'PATCH' : 'POST';
-
       const payload = {
         ...waveForm,
         unit: unitData.id,
       };
 
-      const res = await fetch(url, {
-        method,
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-
-      if (res.ok) {
-        setIsWaveModalOpen(false);
-        fetchUnit(activeKode);
-        triggerNotification(
-          editingWave
-            ? `Gelombang "${waveForm.nama_gelombang}" berhasil diperbarui!`
-            : `Gelombang "${waveForm.nama_gelombang}" berhasil ditambahkan!`
-        );
+      if (editingWave) {
+        await axiosInstance.patch(`/gelombang/${editingWave.id}/`, payload);
       } else {
-        alert('Gagal menyimpan data gelombang.');
+        await axiosInstance.post('/gelombang/', payload);
       }
+
+      setIsWaveModalOpen(false);
+      fetchUnit(activeKode);
+      triggerNotification(
+        editingWave
+          ? `Gelombang "${waveForm.nama_gelombang}" berhasil diperbarui!`
+          : `Gelombang "${waveForm.nama_gelombang}" berhasil ditambahkan!`
+      );
     } catch (err) {
       console.error('Wave save error:', err);
-      alert('Terjadi kesalahan koneksi saat menyimpan gelombang.');
+      alert(err.response?.data?.detail || 'Gagal menyimpan data gelombang.');
     }
   };
 
@@ -423,18 +386,12 @@ export default function AdminUnitManager() {
     if (!window.confirm(`Yakin ingin menghapus ${nama}?`)) return;
 
     try {
-      const res = await fetch(`${getBaseApiUrl()}/gelombang/${id}/`, {
-        method: 'DELETE',
-      });
-      if (res.ok || res.status === 204) {
-        fetchUnit(activeKode);
-        triggerNotification(`Gelombang "${nama}" berhasil dihapus!`);
-      } else {
-        alert('Gagal menghapus gelombang.');
-      }
+      await axiosInstance.delete(`/gelombang/${id}/`);
+      fetchUnit(activeKode);
+      triggerNotification(`Gelombang "${nama}" berhasil dihapus!`);
     } catch (err) {
       console.error('Delete wave error:', err);
-      alert('Terjadi kesalahan koneksi saat menghapus.');
+      alert('Gagal menghapus gelombang.');
     }
   };
 

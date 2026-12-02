@@ -1,6 +1,5 @@
-import { getBaseApiUrl, getBackendOrigin } from '../../api/axiosInstance';
+import axiosInstance from '../../api/axiosInstance';
 import { useState, useEffect } from 'react';
-import axios from 'axios';
 import { BiSave, BiTrash, BiInfoCircle } from 'react-icons/bi';
 import SuccessNotification from '../../components/common/SuccessNotification';
 
@@ -17,7 +16,7 @@ export default function AdminInputJadwal() {
   const [unitOptions, setUnitOptions] = useState(DEFAULT_UNIT_OPTIONS);
 
   useEffect(() => {
-    axios.get(`${getBaseApiUrl()}/units/`)
+    axiosInstance.get('/units/')
       .then(res => {
         if (Array.isArray(res.data) && res.data.length > 0) {
           const mapped = res.data.map(u => ({
@@ -70,7 +69,7 @@ export default function AdminInputJadwal() {
 
     setLoading(true);
     try {
-      await axios.post(`${getBaseApiUrl()}/admin/jadwal/`, form);
+      await axiosInstance.post('/admin/jadwal/', form);
       const msg = withWa
         ? `Jadwal seleksi ${form.unit.toUpperCase()} tersimpan & draf WhatsApp siap!`
         : `Jadwal seleksi unit ${form.unit.toUpperCase()} berhasil disimpan!`;

@@ -1,5 +1,6 @@
-import { getBaseApiUrl, getBackendOrigin } from '../../api/axiosInstance';
+import axiosInstance from '../../api/axiosInstance';
 import { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   FaCalendarAlt,
   FaClock,
@@ -17,6 +18,7 @@ import {
 } from 'react-icons/fa';
 
 export default function JadwalSeleksi() {
+  const navigate = useNavigate();
   const [jadwalList, setJadwalList] = useState([]);
   const [dataSiswa, setDataSiswa] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -24,29 +26,22 @@ export default function JadwalSeleksi() {
   useEffect(() => {
     const fetchData = async () => {
       const token = localStorage.getItem('access_token');
-      if (!token) return;
+      if (!token) {
+        navigate('/login');
+        return;
+      }
 
       try {
-        // Fetch Jadwal Seleksi
-        const resJadwal = await fetch(`${getBaseApiUrl()}/jadwal/`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        if (resJadwal.ok) {
-          const list = await resJadwal.json();
-          setJadwalList(Array.isArray(list) ? list : []);
-        }
-
-        // Fetch Data Siswa Profil
-        const resSiswa = await fetch(`${getBaseApiUrl()}/dashboard-data/`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        if (resSiswa.ok) {
-          const profile = await resSiswa.json();
-          setDataSiswa(profile);
-          if (profile.nama_lengkap) {
-            localStorage.setItem('user_name', profile.nama_lengkap);
-            window.dispatchEvent(new Event('user_profile_updated'));
-          }
+        const [resJadwal, resSiswa] = await Promise.all([
+          axiosInstance.get('/jadwal/'),
+          axiosInstance.get('/dashboard-data/'),
+        ]);
+        setJadwalList(Array.isArray(resJadwal.data) ? resJadwal.data : []);
+        const profile = resSiswa.data;
+        setDataSiswa(profile);
+        if (profile?.nama_lengkap) {
+          localStorage.setItem('user_name', profile.nama_lengkap);
+          window.dispatchEvent(new Event('user_profile_updated'));
         }
       } catch (err) {
         console.error('Error fetching data jadwal & siswa:', err);
@@ -56,7 +51,7 @@ export default function JadwalSeleksi() {
     };
 
     fetchData();
-  }, []);
+  }, [navigate]);
 
   const handlePrintCard = () => {
     window.print();

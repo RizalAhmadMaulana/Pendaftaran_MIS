@@ -1,39 +1,146 @@
-import requests
-import json
 import base64
-import hmac
 import hashlib
+import hmac
+import json
+import logging
+import os
+import secrets
 import textwrap
-from datetime import datetime, timezone
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import requests
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
-from cryptography.hazmat.primitives.serialization import load_pem_private_key
-from .models import PengaturanSistem
+from cryptography.hazmat.primitives.serialization import load_pem_private_key, load_pem_public_key
+from django.conf import settings
+from django.core.cache import cache
+from django.db import transaction
+from django.utils import timezone
 
-def get_bri_config():
-    config = PengaturanSistem.objects.first()
-    if not config:
-        raise Exception("Konfigurasi BRI belum diatur di Database Admin.")
-    return config
+from .models import PengaturanSistem, TagihanPendaftaran, PaymentTransactionLog
 
-def get_iso_timestamp():
-    """Format: 2021-11-02T13:14:15.678+07:00 atau Z (UTC)"""
-    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z'
+logger = logging.getLogger('bri_api')
+WIB_TZ = ZoneInfo('Asia/Jakarta')
 
-def sanitize_private_key(raw_key):
+
+def _read_pem_from_path(raw_path):
+    if not raw_path:
+        return ''
+    p = Path(raw_path.strip())
+    if not p.is_absolute():
+        p = Path(settings.BASE_DIR) / p
+    if p.exists() and p.is_file():
+        return p.read_text(encoding='utf-8').strip()
+    return ''
+
+
+def get_bri_config_dict():
+    """
+    Mengambil konfigurasi BRI SNAP secara aman.
+    Prioritas 1: Environment Variables (.env).
+    Prioritas 2: Record PengaturanSistem di database admin.
+    """
+    db_cfg = PengaturanSistem.objects.first()
+
+    is_prod_env = os.getenv('BRI_IS_PRODUCTION')
+    if is_prod_env is not None:
+        is_production = is_prod_env.strip().lower() in ('1', 'true', 'yes', 'on')
+    else:
+        is_production = bool(db_cfg.is_production) if db_cfg else False
+
+    client_id = (os.getenv('BRI_CLIENT_ID') or (db_cfg.bri_client_id if db_cfg else '') or '').strip()
+    client_secret = (os.getenv('BRI_CLIENT_SECRET') or (db_cfg.bri_client_secret if db_cfg else '') or '').strip()
+    partner_id = (os.getenv('BRI_PARTNER_ID') or (db_cfg.partner_id if db_cfg else '') or client_id).strip()
+    channel_id = (os.getenv('BRI_CHANNEL_ID') or (db_cfg.channel_id if db_cfg else '') or '95221').strip()
+    merchant_id = (os.getenv('BRI_MERCHANT_ID') or (db_cfg.merchant_id if db_cfg else '') or '').strip()
+    terminal_id = (os.getenv('BRI_TERMINAL_ID') or (db_cfg.terminal_id if db_cfg else '') or '').strip()
+    briva_institution_code = (
+        os.getenv('BRI_BRIVA_INSTITUTION_CODE')
+        or (db_cfg.briva_institution_code if db_cfg else '')
+        or ''
+    ).strip()
+    briva_no = (os.getenv('BRI_BRIVA_NO') or (db_cfg.briva_no if db_cfg else '') or '').strip()
+
+    private_key = (
+        _read_pem_from_path(os.getenv('BRI_PRIVATE_KEY_PATH', ''))
+        or (os.getenv('BRI_PRIVATE_KEY') or '').replace('\\n', '\n').strip()
+        or ((db_cfg.private_key or '').strip() if db_cfg else '')
+    )
+    bank_public_key = (
+        _read_pem_from_path(os.getenv('BRI_BANK_PUBLIC_KEY_PATH', ''))
+        or (os.getenv('BRI_BANK_PUBLIC_KEY') or '').replace('\\n', '\n').strip()
+        or ((db_cfg.bri_public_key or '').strip() if db_cfg else '')
+    )
+
+    base_url = "https://partner.api.bri.co.id" if is_production else "https://sandbox.partner.api.bri.co.id"
+
+    return {
+        'is_production': is_production,
+        'base_url': base_url,
+        'client_id': client_id,
+        'client_secret': client_secret,
+        'partner_id': partner_id,
+        'channel_id': channel_id,
+        'merchant_id': merchant_id,
+        'terminal_id': terminal_id,
+        'briva_institution_code': briva_institution_code,
+        'briva_no': briva_no,
+        'private_key': private_key,
+        'bank_public_key': bank_public_key,
+    }
+
+
+def get_snap_timestamp(dt=None):
+    """
+    Format standar SNAP BI Indonesia (ISO-8601 WIB): YYYY-MM-DDTHH:MM:SS+07:00
+    """
+    now_wib = dt.astimezone(WIB_TZ) if dt else datetime.now(WIB_TZ)
+    return now_wib.strftime('%Y-%m-%dT%H:%M:%S+07:00')
+
+
+def generate_external_id():
+    """
+    SNAP BI mensyaratkan X-EXTERNAL-ID unik per hari dan bersifat numerik (maks 36 digit).
+    """
+    ts_part = datetime.now(WIB_TZ).strftime('%Y%m%d%H%M%S')
+    rand_part = f"{secrets.randbelow(10**8):08d}"
+    return f"{ts_part}{rand_part}"
+
+
+def generate_partner_reference_no(tagihan, prefix="MIS"):
+    """
+    Referensi transaksi unik per percobaan generate QRIS / BRIVA.
+    """
+    ts_part = datetime.now(WIB_TZ).strftime('%Y%m%d%H%M%S')
+    rand_part = f"{secrets.randbelow(10000):04d}"
+    return f"{prefix}{tagihan.id}{ts_part}{rand_part}"[:36]
+
+
+def sanitize_pem(raw_key, header_label="PRIVATE KEY"):
     if not raw_key:
         return None
     key_str = raw_key.strip()
-    key_str = key_str.replace("-----BEGIN PRIVATE KEY-----", "")
-    key_str = key_str.replace("-----END PRIVATE KEY-----", "")
+    begin_tag = f"-----BEGIN {header_label}-----"
+    end_tag = f"-----END {header_label}-----"
+    # Pertahankan RSA PRIVATE KEY header jika memakai format PKCS1
+    if f"BEGIN RSA {header_label}" in key_str:
+        begin_tag = f"-----BEGIN RSA {header_label}-----"
+        end_tag = f"-----END RSA {header_label}-----"
+    key_str = key_str.replace(begin_tag, "").replace(end_tag, "")
     key_str = key_str.replace("\n", "").replace("\r", "").replace(" ", "")
     formatted_key = "\n".join(textwrap.wrap(key_str, 64))
-    return f"-----BEGIN PRIVATE KEY-----\n{formatted_key}\n-----END PRIVATE KEY-----"
+    return f"{begin_tag}\n{formatted_key}\n{end_tag}"
+
 
 def generate_rsa_signature(client_id, timestamp, private_key_pem):
     try:
         string_to_sign = f"{client_id}|{timestamp}"
-        clean_pem = sanitize_private_key(private_key_pem)
+        clean_pem = sanitize_pem(private_key_pem, "PRIVATE KEY")
+        if not clean_pem:
+            return None
         private_key = load_pem_private_key(clean_pem.encode('utf-8'), password=None)
         signature = private_key.sign(
             string_to_sign.encode('utf-8'),
@@ -41,44 +148,14 @@ def generate_rsa_signature(client_id, timestamp, private_key_pem):
             hashes.SHA256()
         )
         return base64.b64encode(signature).decode('utf-8')
-    except Exception as e:
-        print(f"Error RSA Signature: {e}")
+    except Exception as exc:
+        logger.error("Gagal membuat RSA Signature SNAP: %s", exc)
         return None
 
-def get_b2b_snap_token():
-    config = get_bri_config()
-    if not config.private_key:
-        print("Private Key RSA belum dimasukkan di Django Admin!")
-        return None
-
-    base_url = "https://partner.api.bri.co.id" if config.is_production else "https://sandbox.partner.api.bri.co.id"
-    url = f"{base_url}/snap/v1.0/access-token/b2b"
-    
-    timestamp = get_iso_timestamp()
-    signature = generate_rsa_signature(config.bri_client_id, timestamp, config.private_key)
-    
-    headers = {
-        'X-SIGNATURE': signature,
-        'X-CLIENT-KEY': config.bri_client_id,
-        'X-TIMESTAMP': timestamp,
-        'Content-Type': 'application/json'
-    }
-    payload = {"grantType": "client_credentials"}
-    
-    try:
-        response = requests.post(url, headers=headers, json=payload, timeout=10)
-        if response.status_code == 200:
-            return response.json().get('accessToken')
-        else:
-            print(f"Gagal Get Token B2B. Status: {response.status_code}, Respon: {response.text}")
-    except Exception as e:
-        print(f"Exception Get Token: {e}")
-    return None
 
 def generate_hmac_signature(method, endpoint_url, token, body_str, timestamp, client_secret):
-    body_hash = hashlib.sha256(body_str.encode('utf-8')).hexdigest().lower()
-    string_to_sign = f"{method}:{endpoint_url}:{token}:{body_hash}:{timestamp}"
-    
+    body_hash = hashlib.sha256((body_str or '').encode('utf-8')).hexdigest().lower()
+    string_to_sign = f"{method.upper()}:{endpoint_url}:{token}:{body_hash}:{timestamp}"
     signature = hmac.new(
         client_secret.encode('utf-8'),
         string_to_sign.encode('utf-8'),
@@ -86,63 +163,526 @@ def generate_hmac_signature(method, endpoint_url, token, body_str, timestamp, cl
     ).digest()
     return base64.b64encode(signature).decode('utf-8')
 
-def generate_qris_string(total_amount, no_registrasi):
-    token = get_b2b_snap_token()
-    if not token:
+
+def _log_bri_tx(tagihan, provider, action, external_id="", partner_ref="", bri_ref="", http_status=None, response_code="", req_payload=None, res_payload=None, is_success=False, error_msg=""):
+    try:
+        PaymentTransactionLog.objects.create(
+            tagihan=tagihan,
+            provider=provider,
+            action=action,
+            external_id=external_id or "",
+            partner_reference_no=partner_ref or "",
+            bri_reference_no=bri_ref or "",
+            http_status=http_status,
+            response_code=str(response_code or ""),
+            request_payload=req_payload or {},
+            response_payload=res_payload or {},
+            is_success=is_success,
+            error_message=str(error_msg or "")[:1000],
+        )
+    except Exception as exc:
+        logger.warning("Gagal mencatat PaymentTransactionLog: %s", exc)
+
+
+def get_b2b_snap_token(force_refresh=False):
+    cfg = get_bri_config_dict()
+    if not cfg['client_id'] or not cfg['private_key']:
+        logger.warning("Kredensial BRI_CLIENT_ID atau BRI_PRIVATE_KEY belum dikonfigurasi.")
         return None
 
-    config = get_bri_config()
-    base_url = "https://partner.api.bri.co.id" if config.is_production else "https://sandbox.partner.api.bri.co.id"
-    endpoint_path = "/snap/v1.1/qr/qr-mpm-generate"
-    url = f"{base_url}{endpoint_path}"
-    
-    formatted_amount = f"{float(total_amount):.2f}"
-    
-    numeric_no_reg = "".join(filter(str.isdigit, no_registrasi))
-    if not numeric_no_reg:
-        numeric_no_reg = "123456789"
-        
-    payload_dict = {
-        "partnerReferenceNo": numeric_no_reg[:36],
-        "amount": {
-            "value": formatted_amount,
-            "currency": "IDR"
-        },
-        "merchantId": config.merchant_id,
-        "terminalId": config.terminal_id
-    }
-    
-    payload_str = json.dumps(payload_dict, separators=(',', ':'))
-    
-    timestamp = get_iso_timestamp()
-    signature = generate_hmac_signature("POST", endpoint_path, token, payload_str, timestamp, config.bri_client_secret)
+    cache_key = f"bri_snap_b2b_token_{'prod' if cfg['is_production'] else 'sb'}_{cfg['client_id']}"
+    if not force_refresh:
+        cached_token = cache.get(cache_key)
+        if cached_token:
+            return cached_token
+
+    endpoint_path = "/snap/v1.0/access-token/b2b"
+    url = f"{cfg['base_url']}{endpoint_path}"
+    timestamp = get_snap_timestamp()
+    signature = generate_rsa_signature(cfg['client_id'], timestamp, cfg['private_key'])
+    if not signature:
+        return None
 
     headers = {
+        'X-SIGNATURE': signature,
+        'X-CLIENT-KEY': cfg['client_id'],
+        'X-TIMESTAMP': timestamp,
+        'Content-Type': 'application/json',
+    }
+    payload = {"grantType": "client_credentials"}
+
+    try:
+        response = requests.post(url, headers=headers, json=payload, timeout=12)
+        data = response.json() if response.content else {}
+        if response.status_code == 200 and data.get('accessToken'):
+            token = data['accessToken']
+            try:
+                expires_in = int(data.get('expiresIn', 900))
+            except (TypeError, ValueError):
+                expires_in = 900
+            cache.set(cache_key, token, timeout=max(60, min(expires_in - 60, 780)))
+            _log_bri_tx(
+                None, "BRI_SNAP", "TOKEN_B2B",
+                http_status=response.status_code,
+                response_code=data.get('responseCode', '2007300'),
+                req_payload={"grantType": "client_credentials"},
+                res_payload={"tokenType": data.get('tokenType'), "expiresIn": expires_in},
+                is_success=True,
+            )
+            return token
+
+        _log_bri_tx(
+            None, "BRI_SNAP", "TOKEN_B2B",
+            http_status=response.status_code,
+            response_code=data.get('responseCode', ''),
+            req_payload={"grantType": "client_credentials"},
+            res_payload=data if isinstance(data, dict) else {"raw": response.text[:300]},
+            is_success=False,
+            error_msg=data.get('responseMessage', response.text[:300]),
+        )
+        return None
+    except Exception as exc:
+        logger.error("Exception Get Token B2B BRI: %s", exc)
+        _log_bri_tx(None, "BRI_SNAP", "TOKEN_B2B", is_success=False, error_msg=str(exc))
+        return None
+
+
+def _build_snap_service_headers(cfg, token, method, endpoint_path, body_str, external_id):
+    timestamp = get_snap_timestamp()
+    signature = generate_hmac_signature(
+        method, endpoint_path, token, body_str, timestamp, cfg['client_secret']
+    )
+    return {
         'Authorization': f'Bearer {token}',
         'X-TIMESTAMP': timestamp,
         'X-SIGNATURE': signature,
         'Content-Type': 'application/json',
-        # PERBAIKAN: X-PARTNER-ID wajib diisi dengan Client ID pembuat Token
-        'X-PARTNER-ID': config.bri_client_id, 
-        'CHANNEL-ID': 'WEB',
-        'X-EXTERNAL-ID': numeric_no_reg[:36]
+        'X-PARTNER-ID': cfg['partner_id'],
+        'CHANNEL-ID': cfg['channel_id'],
+        'X-EXTERNAL-ID': external_id,
     }
-    
+
+
+def generate_qris_dynamic(tagihan):
+    """
+    Membuat QRIS MPM Dinamis resmi melalui BRI SNAP (`/snap/v1.1/qr/qr-mpm-generate`).
+    Mengembalikan dict hasil `{success, qrContent, partnerReferenceNo, referenceNo, message}`.
+    """
+    cfg = get_bri_config_dict()
+    if not cfg['merchant_id'] or not cfg['terminal_id'] or not cfg['client_secret']:
+        return {"success": False, "message": "Kredensial Merchant/Terminal/Secret BRI belum dikonfigurasi."}
+
+    token = get_b2b_snap_token()
+    if not token:
+        return {"success": False, "message": "Gagal mendapatkan Access Token B2B BRI."}
+
+    endpoint_path = "/snap/v1.1/qr/qr-mpm-generate"
+    url = f"{cfg['base_url']}{endpoint_path}"
+
+    partner_ref = generate_partner_reference_no(tagihan, prefix="QRIS")
+    external_id = generate_external_id()
+    expires_wib = datetime.now(WIB_TZ) + timedelta(hours=24)
+
+    payload_dict = {
+        "partnerReferenceNo": partner_ref,
+        "amount": {
+            "value": f"{float(tagihan.total_tagihan):.2f}",
+            "currency": "IDR",
+        },
+        "merchantId": cfg['merchant_id'],
+        "terminalId": cfg['terminal_id'],
+        "validityPeriod": get_snap_timestamp(expires_wib),
+    }
+    payload_str = json.dumps(payload_dict, separators=(',', ':'))
+    headers = _build_snap_service_headers(cfg, token, "POST", endpoint_path, payload_str, external_id)
+
     try:
-        response = requests.post(url, headers=headers, data=payload_str, timeout=10)
-        if response.status_code == 200:
-            data = response.json()
-            if data.get('responseCode') == '2004700':
-                return data.get('qrContent')
-            print(f"Gagal dari BRI: {data}")
-            return None
-        else:
-            print(f"HTTP Error {response.status_code}: {response.text}")
-            return None
-    except Exception as e:
-        print(f"Error Hit API QRIS: {e}")
+        response = requests.post(url, headers=headers, data=payload_str, timeout=15)
+        data = response.json() if response.content else {}
+        resp_code = str(data.get('responseCode') or '')
+
+        if response.status_code == 200 and resp_code.startswith('200') and data.get('qrContent'):
+            bri_ref = str(data.get('referenceNo') or '')
+            tagihan.metode_pembayaran = 'QRIS'
+            tagihan.partner_reference_no = partner_ref
+            tagihan.bri_reference_no = bri_ref
+            tagihan.qris_string = data.get('qrContent')
+            tagihan.qris_expired_at = expires_wib
+            tagihan.save(update_fields=[
+                'metode_pembayaran', 'partner_reference_no', 'bri_reference_no',
+                'qris_string', 'qris_expired_at', 'updated_at'
+            ])
+            _log_bri_tx(
+                tagihan, "BRI_SNAP_QRIS", "QRIS_GENERATE",
+                external_id=external_id, partner_ref=partner_ref, bri_ref=bri_ref,
+                http_status=response.status_code, response_code=resp_code,
+                req_payload=payload_dict, res_payload=data, is_success=True,
+            )
+            return {
+                "success": True,
+                "qrContent": tagihan.qris_string,
+                "partnerReferenceNo": partner_ref,
+                "referenceNo": bri_ref,
+            }
+
+        err_msg = data.get('responseMessage') or response.text[:300]
+        _log_bri_tx(
+            tagihan, "BRI_SNAP_QRIS", "QRIS_GENERATE",
+            external_id=external_id, partner_ref=partner_ref,
+            http_status=response.status_code, response_code=resp_code,
+            req_payload=payload_dict,
+            res_payload=data if isinstance(data, dict) else {"raw": response.text[:300]},
+            is_success=False, error_msg=err_msg,
+        )
+        return {"success": False, "message": f"BRI SNAP ({resp_code or response.status_code}): {err_msg}"}
+    except Exception as exc:
+        logger.error("Error Hit API QRIS BRI: %s", exc)
+        _log_bri_tx(
+            tagihan, "BRI_SNAP_QRIS", "QRIS_GENERATE",
+            external_id=external_id, partner_ref=partner_ref,
+            req_payload=payload_dict, is_success=False, error_msg=str(exc),
+        )
+        return {"success": False, "message": "Koneksi ke gateway BRI timeout atau terputus."}
+
+
+def generate_qris_string(total_amount, no_registrasi):
+    """Wrapper kompatibilitas untuk memanggil generate_qris_dynamic bila tagihan sudah ada."""
+    tagihan = TagihanPendaftaran.objects.filter(pendaftar__no_registrasi=no_registrasi).first()
+    if not tagihan:
         return None
+    res = generate_qris_dynamic(tagihan)
+    return res.get("qrContent") if res.get("success") else None
+
+
+def mark_tagihan_paid(tagihan_id, metode="QRIS", bri_ref="", paid_amount=None):
+    """
+    Menandai tagihan & pendaftar LUNAS secara atomik & idempoten dengan validasi nominal.
+    """
+    with transaction.atomic():
+        tagihan = TagihanPendaftaran.objects.select_for_update().select_related('pendaftar').get(pk=tagihan_id)
+        if tagihan.status in ('PAID', 'LUNAS'):
+            return tagihan, True  # Idempotent: callback ulang tetap aman
+
+        if paid_amount is not None:
+            try:
+                if float(paid_amount) < float(tagihan.total_tagihan):
+                    logger.warning(
+                        "Nominal bayar kurang untuk %s: dibayar=%s tagihan=%s",
+                        tagihan.pendaftar.no_registrasi, paid_amount, tagihan.total_tagihan
+                    )
+                    return tagihan, False
+            except (TypeError, ValueError):
+                return tagihan, False
+
+        tagihan.status = 'PAID'
+        tagihan.metode_pembayaran = metode or tagihan.metode_pembayaran
+        if bri_ref:
+            tagihan.bri_reference_no = bri_ref
+        if not tagihan.paid_at:
+            tagihan.paid_at = timezone.now()
+        tagihan.save(update_fields=['status', 'metode_pembayaran', 'bri_reference_no', 'paid_at', 'updated_at'])
+
+        pendaftar = tagihan.pendaftar
+        pendaftar.status_pembayaran = 'LUNAS'
+        pendaftar.save(update_fields=['status_pembayaran'])
+        return tagihan, True
+
+
+def query_qris_status(tagihan):
+    """
+    Mengecek status pembayaran QRIS langsung ke server BRI SNAP (`/snap/v1.0/qr/qr-mpm-query`).
+    TIDAK PERNAH mengembalikan True secara simulasi.
+    """
+    if tagihan.status in ('PAID', 'LUNAS'):
+        return {"paid": True, "message": "Tagihan sudah berstatus LUNAS."}
+
+    if not tagihan.partner_reference_no:
+        return {"paid": False, "message": "Belum ada referensi transaksi QRIS BRI pada tagihan ini."}
+
+    cfg = get_bri_config_dict()
+    token = get_b2b_snap_token()
+    if not token:
+        return {"paid": False, "message": "Gagal terhubung ke server otentikasi BRI SNAP."}
+
+    endpoint_path = "/snap/v1.0/qr/qr-mpm-query"
+    url = f"{cfg['base_url']}{endpoint_path}"
+    external_id = generate_external_id()
+
+    payload_dict = {
+        "originalPartnerReferenceNo": tagihan.partner_reference_no,
+        "originalReferenceNo": tagihan.bri_reference_no or tagihan.partner_reference_no,
+        "merchantId": cfg['merchant_id'],
+        "serviceCode": "47",
+    }
+    payload_str = json.dumps(payload_dict, separators=(',', ':'))
+    headers = _build_snap_service_headers(cfg, token, "POST", endpoint_path, payload_str, external_id)
+
+    try:
+        response = requests.post(url, headers=headers, data=payload_str, timeout=15)
+        data = response.json() if response.content else {}
+        resp_code = str(data.get('responseCode') or '')
+        tx_status = str(data.get('latestTransactionStatus') or '').strip()
+        status_desc = str(data.get('transactionStatusDesc') or '').lower()
+
+        is_paid = (
+            response.status_code == 200
+            and resp_code.startswith('200')
+            and (tx_status == '00' or 'success' in status_desc or 'paid' in status_desc)
+        )
+
+        _log_bri_tx(
+            tagihan, "BRI_SNAP_QRIS", "QRIS_QUERY",
+            external_id=external_id,
+            partner_ref=tagihan.partner_reference_no,
+            bri_ref=str(data.get('referenceNo') or tagihan.bri_reference_no),
+            http_status=response.status_code,
+            response_code=resp_code,
+            req_payload=payload_dict,
+            res_payload=data if isinstance(data, dict) else {"raw": response.text[:300]},
+            is_success=is_paid,
+            error_msg="" if is_paid else (data.get('responseMessage') or status_desc or "Belum dibayar"),
+        )
+
+        if is_paid:
+            amt_val = (data.get('amount') or {}).get('value') if isinstance(data.get('amount'), dict) else None
+            _, ok = mark_tagihan_paid(
+                tagihan.id,
+                metode='QRIS',
+                bri_ref=str(data.get('referenceNo') or tagihan.bri_reference_no),
+                paid_amount=amt_val,
+            )
+            if ok:
+                return {"paid": True, "message": "Pembayaran QRIS terverifikasi LUNAS dari BRI."}
+            return {"paid": False, "message": "Nominal pembayaran tidak sesuai dengan total tagihan."}
+
+        return {
+            "paid": False,
+            "message": data.get('transactionStatusDesc') or data.get('responseMessage') or "Pembayaran QRIS belum masuk ke BRI.",
+        }
+    except Exception as exc:
+        logger.error("Error Query Status QRIS BRI: %s", exc)
+        _log_bri_tx(
+            tagihan, "BRI_SNAP_QRIS", "QRIS_QUERY",
+            external_id=external_id, partner_ref=tagihan.partner_reference_no,
+            is_success=False, error_msg=str(exc),
+        )
+        return {"paid": False, "message": "Gagal mengecek status pembayaran ke gateway BRI."}
+
+
+def create_briva(tagihan):
+    """
+    Membuat Virtual Account BRIVA dinamis via BRI SNAP (`/snap/v1.0/transfer-va/create-va`).
+    Membutuhkan BRI_BRIVA_INSTITUTION_CODE & BRI_BRIVA_NO di .env / PengaturanSistem.
+    """
+    cfg = get_bri_config_dict()
+    if not cfg['briva_institution_code'] or not cfg['briva_no'] or not cfg['client_secret']:
+        return {
+            "success": False,
+            "message": "Konfigurasi BRIVA (BRI_BRIVA_INSTITUTION_CODE / BRI_BRIVA_NO) belum diaktifkan dari pihak BRI.",
+        }
+
+    token = get_b2b_snap_token()
+    if not token:
+        return {"success": False, "message": "Gagal mendapatkan Access Token B2B BRI."}
+
+    endpoint_path = "/snap/v1.0/transfer-va/create-va"
+    url = f"{cfg['base_url']}{endpoint_path}"
+    external_id = generate_external_id()
+    partner_service_id = cfg['briva_institution_code'].rjust(8, ' ')
+    numeric_reg = "".join(filter(str.isdigit, tagihan.pendaftar.no_registrasi))[-12:].rjust(12, '0')
+    customer_no = numeric_reg
+    va_no = f"{cfg['briva_no']}{customer_no}"
+    trx_id = generate_partner_reference_no(tagihan, prefix="VA")
+    expires_wib = datetime.now(WIB_TZ) + timedelta(hours=48)
+
+    payload_dict = {
+        "partnerServiceId": partner_service_id,
+        "customerNo": customer_no,
+        "virtualAccountNo": f"{partner_service_id}{customer_no}",
+        "virtualAccountName": tagihan.pendaftar.nama_lengkap[:40],
+        "totalAmount": {
+            "value": f"{float(tagihan.total_tagihan):.2f}",
+            "currency": "IDR",
+        },
+        "expiredDate": get_snap_timestamp(expires_wib),
+        "trxId": trx_id,
+        "additionalInfo": {
+            "description": f"PPDB MIS {tagihan.pendaftar.no_registrasi}"
+        },
+    }
+    payload_str = json.dumps(payload_dict, separators=(',', ':'))
+    headers = _build_snap_service_headers(cfg, token, "POST", endpoint_path, payload_str, external_id)
+
+    try:
+        response = requests.post(url, headers=headers, data=payload_str, timeout=15)
+        data = response.json() if response.content else {}
+        resp_code = str(data.get('responseCode') or '')
+
+        if response.status_code == 200 and resp_code.startswith('200'):
+            va_data = data.get('virtualAccountData') or {}
+            returned_va = str(va_data.get('virtualAccountNo') or va_no).strip()
+            tagihan.metode_pembayaran = 'BRIVA'
+            tagihan.partner_reference_no = trx_id
+            tagihan.briva_no = returned_va
+            tagihan.briva_expired_at = expires_wib
+            tagihan.save(update_fields=[
+                'metode_pembayaran', 'partner_reference_no', 'briva_no', 'briva_expired_at', 'updated_at'
+            ])
+            _log_bri_tx(
+                tagihan, "BRI_SNAP_BRIVA", "BRIVA_CREATE",
+                external_id=external_id, partner_ref=trx_id,
+                http_status=response.status_code, response_code=resp_code,
+                req_payload=payload_dict, res_payload=data, is_success=True,
+            )
+            return {"success": True, "brivaNo": returned_va, "trxId": trx_id}
+
+        err_msg = data.get('responseMessage') or response.text[:300]
+        _log_bri_tx(
+            tagihan, "BRI_SNAP_BRIVA", "BRIVA_CREATE",
+            external_id=external_id, partner_ref=trx_id,
+            http_status=response.status_code, response_code=resp_code,
+            req_payload=payload_dict,
+            res_payload=data if isinstance(data, dict) else {"raw": response.text[:300]},
+            is_success=False, error_msg=err_msg,
+        )
+        return {"success": False, "message": f"BRIVA SNAP ({resp_code or response.status_code}): {err_msg}"}
+    except Exception as exc:
+        logger.error("Error Create BRIVA BRI: %s", exc)
+        _log_bri_tx(
+            tagihan, "BRI_SNAP_BRIVA", "BRIVA_CREATE",
+            external_id=external_id, partner_ref=trx_id,
+            req_payload=payload_dict, is_success=False, error_msg=str(exc),
+        )
+        return {"success": False, "message": "Koneksi ke layanan BRIVA BRI timeout atau terputus."}
+
+
+def inquiry_briva_status(tagihan):
+    """
+    Mengecek status pembayaran BRIVA via `/snap/v1.0/transfer-va/inquiry-va`.
+    """
+    if tagihan.status in ('PAID', 'LUNAS'):
+        return {"paid": True, "message": "Tagihan sudah berstatus LUNAS."}
+    if not tagihan.briva_no:
+        return {"paid": False, "message": "Nomor BRIVA belum dibuat untuk tagihan ini."}
+
+    cfg = get_bri_config_dict()
+    token = get_b2b_snap_token()
+    if not token:
+        return {"paid": False, "message": "Gagal terhubung ke server otentikasi BRI SNAP."}
+
+    endpoint_path = "/snap/v1.0/transfer-va/inquiry-va"
+    url = f"{cfg['base_url']}{endpoint_path}"
+    external_id = generate_external_id()
+    partner_service_id = cfg['briva_institution_code'].rjust(8, ' ')
+    numeric_reg = "".join(filter(str.isdigit, tagihan.pendaftar.no_registrasi))[-12:].rjust(12, '0')
+
+    payload_dict = {
+        "partnerServiceId": partner_service_id,
+        "customerNo": numeric_reg,
+        "virtualAccountNo": tagihan.briva_no,
+        "inquiryRequestId": generate_partner_reference_no(tagihan, prefix="INQ"),
+    }
+    payload_str = json.dumps(payload_dict, separators=(',', ':'))
+    headers = _build_snap_service_headers(cfg, token, "POST", endpoint_path, payload_str, external_id)
+
+    try:
+        response = requests.post(url, headers=headers, data=payload_str, timeout=15)
+        data = response.json() if response.content else {}
+        resp_code = str(data.get('responseCode') or '')
+        va_data = data.get('virtualAccountData') or {}
+        paid_status = str(va_data.get('paidStatus') or data.get('paymentFlagStatus') or '').upper()
+        is_paid = response.status_code == 200 and resp_code.startswith('200') and paid_status in ('Y', 'PAID', '00', 'SUCCESS')
+
+        _log_bri_tx(
+            tagihan, "BRI_SNAP_BRIVA", "BRIVA_INQUIRY",
+            external_id=external_id, partner_ref=tagihan.partner_reference_no,
+            http_status=response.status_code, response_code=resp_code,
+            req_payload=payload_dict, res_payload=data, is_success=is_paid,
+        )
+
+        if is_paid:
+            amt_val = (va_data.get('paidAmount') or va_data.get('totalAmount') or {}).get('value')
+            _, ok = mark_tagihan_paid(tagihan.id, metode='BRIVA', paid_amount=amt_val)
+            if ok:
+                return {"paid": True, "message": "Pembayaran BRIVA terverifikasi LUNAS dari BRI."}
+            return {"paid": False, "message": "Nominal pembayaran BRIVA tidak sesuai tagihan."}
+
+        return {"paid": False, "message": "Pembayaran BRIVA belum tercatat lunas di BRI."}
+    except Exception as exc:
+        logger.error("Error Inquiry BRIVA BRI: %s", exc)
+        return {"paid": False, "message": "Gagal mengecek status BRIVA ke BRI."}
+
 
 def check_qris_status(tagihan):
-    # Simulasi sukses
-    return True
+    """Helper kompatibilitas mengembalikan boolean hanya jika verifikasi real ke BRI sukses."""
+    if tagihan.metode_pembayaran == 'BRIVA' and tagihan.briva_no:
+        return bool(inquiry_briva_status(tagihan).get('paid'))
+    return bool(query_qris_status(tagihan).get('paid'))
+
+
+def verify_bri_callback_signature(request):
+    """
+    Verifikasi keamanan Webhook Inbound dari BRI SNAP:
+    1. Validasi window X-TIMESTAMP (maks deviasi 15 menit, anti replay-attack).
+    2. Jika BRI_WEBHOOK_VERIFY_SIGNATURE=True:
+       - Cek Asymmetric RSA-SHA256 menggunakan BRI Bank Public Key (format SNAP: `X-CLIENT-KEY|X-TIMESTAMP` atau `<METHOD>:<PATH>:<HASH>:<TIMESTAMP>`), ATAU
+       - Cek Symmetric HMAC-SHA512 menggunakan Client Secret.
+    """
+    verify_sig = os.getenv('BRI_WEBHOOK_VERIFY_SIGNATURE', 'False').strip().lower() in ('1', 'true', 'yes', 'on')
+    verify_ts = os.getenv('BRI_WEBHOOK_VERIFY_TIMESTAMP', 'True').strip().lower() in ('1', 'true', 'yes', 'on')
+
+    timestamp = request.headers.get('X-TIMESTAMP', '').strip()
+    signature = request.headers.get('X-SIGNATURE', '').strip()
+
+    if verify_ts and timestamp:
+        try:
+            ts_norm = timestamp.replace('Z', '+00:00')
+            parsed_dt = datetime.fromisoformat(ts_norm)
+            if parsed_dt.tzinfo is None:
+                parsed_dt = parsed_dt.replace(tzinfo=WIB_TZ)
+            drift_seconds = abs((datetime.now(WIB_TZ) - parsed_dt.astimezone(WIB_TZ)).total_seconds())
+            if drift_seconds > 900:
+                return False, "X-TIMESTAMP kedaluwarsa (melebihi 15 menit)."
+        except Exception:
+            return False, "Format X-TIMESTAMP tidak valid."
+
+    if not verify_sig:
+        return True, "Signature check bypassed (BRI_WEBHOOK_VERIFY_SIGNATURE=False)."
+
+    if not signature or not timestamp:
+        return False, "Header X-SIGNATURE atau X-TIMESTAMP tidak ditemukan."
+
+    cfg = get_bri_config_dict()
+    raw_body = request.body.decode('utf-8') if request.body else '{}'
+    auth_header = request.headers.get('Authorization', '')
+    bearer_token = auth_header.replace('Bearer ', '').strip() if auth_header.startswith('Bearer ') else ''
+
+    # 1. Coba verifikasi Symmetric HMAC-SHA512 (bila callback menggunakan token/client_secret)
+    if cfg['client_secret'] and bearer_token:
+        expected_hmac = generate_hmac_signature(
+            request.method, request.path, bearer_token, raw_body, timestamp, cfg['client_secret']
+        )
+        if hmac.compare_digest(expected_hmac, signature):
+            return True, "Verified via HMAC-SHA512."
+
+    # 2. Coba verifikasi Asymmetric RSA-SHA256 menggunakan Public Key BRI
+    if cfg['bank_public_key']:
+        try:
+            clean_pub = sanitize_pem(cfg['bank_public_key'], "PUBLIC KEY")
+            pub_key = load_pem_public_key(clean_pub.encode('utf-8'))
+            body_hash = hashlib.sha256(raw_body.encode('utf-8')).hexdigest().lower()
+            candidates = [
+                f"{request.headers.get('X-CLIENT-KEY', cfg['client_id'])}|{timestamp}",
+                f"{request.method.upper()}:{request.path}:{body_hash}:{timestamp}",
+            ]
+            sig_bytes = base64.b64decode(signature)
+            for candidate in candidates:
+                try:
+                    pub_key.verify(sig_bytes, candidate.encode('utf-8'), padding.PKCS1v15(), hashes.SHA256())
+                    return True, "Verified via BRI RSA Public Key."
+                except InvalidSignature:
+                    continue
+        except Exception as exc:
+            logger.warning("Error verifikasi RSA callback BRI: %s", exc)
+
+    return False, "X-SIGNATURE webhook BRI tidak valid."

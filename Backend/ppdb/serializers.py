@@ -1,7 +1,8 @@
 import re
+from django.contrib.auth.password_validation import validate_password
+from django.utils import timezone
 from rest_framework import serializers
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
-from django.utils import timezone
 from .models import Pendaftar, JadwalSeleksi, UnitPendidikan, GelombangPendaftaran
 
 BULAN_INDONESIA = {
@@ -9,10 +10,12 @@ BULAN_INDONESIA = {
     7: 'Juli', 8: 'Agustus', 9: 'September', 10: 'Oktober', 11: 'November', 12: 'Desember'
 }
 
+
 def format_indo_date(d):
     if not d:
         return ""
     return f"{d.day} {BULAN_INDONESIA.get(d.month, '')} {d.year}"
+
 
 class GelombangPendaftaranSerializer(serializers.ModelSerializer):
     status_waktu = serializers.SerializerMethodField()
@@ -32,6 +35,7 @@ class GelombangPendaftaranSerializer(serializers.ModelSerializer):
             return 'AKTIF' if obj.is_aktif else 'NONAKTIF'
         else:
             return 'BERAKHIR'
+
 
 class UnitPendidikanSerializer(serializers.ModelSerializer):
     gelombang_list = GelombangPendaftaranSerializer(many=True, read_only=True)
@@ -78,6 +82,7 @@ class UnitPendidikanSerializer(serializers.ModelSerializer):
             return f"{tgl_mulai} - {tgl_selesai}"
         return "Pendaftaran Sedang Ditutup"
 
+
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
     def validate(self, attrs):
         data = super().validate(attrs)
@@ -88,20 +93,54 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         data['name'] = user.first_name if user.first_name else user.username
         return data
 
+
+class ChangePasswordSerializer(serializers.Serializer):
+    old_password = serializers.CharField(required=True, write_only=True)
+    new_password = serializers.CharField(required=True, write_only=True)
+    confirm_password = serializers.CharField(required=True, write_only=True)
+
+    def validate(self, attrs):
+        if attrs['new_password'] != attrs['confirm_password']:
+            raise serializers.ValidationError({"confirm_password": "Konfirmasi kata sandi baru tidak cocok."})
+        user = self.context['request'].user
+        if not user.check_password(attrs['old_password']):
+            raise serializers.ValidationError({"old_password": "Kata sandi lama tidak sesuai."})
+        validate_password(attrs['new_password'], user=user)
+        return attrs
+
+
 class PendaftarSerializer(serializers.ModelSerializer):
     jadwal_detail = serializers.SerializerMethodField()
     tagihan = serializers.SerializerMethodField()
+    invoice_token = serializers.SerializerMethodField()
 
     class Meta:
         model = Pendaftar
         fields = '__all__'
-        read_only_fields = ('no_registrasi', 'created_at')
+        # CRITICAL SECURITY: Calon siswa tidak boleh memodifikasi status bayar, dokumen, seleksi, jadwal, maupun unit
+        read_only_fields = (
+            'no_registrasi',
+            'created_at',
+            'unit',
+            'status_pembayaran',
+            'status_dokumen',
+            'status_seleksi',
+            'jadwal',
+        )
 
     def get_tagihan(self, obj):
         try:
             if hasattr(obj, 'tagihan') and obj.tagihan:
                 from payment.serializers import TagihanSerializer
                 return TagihanSerializer(obj.tagihan).data
+        except Exception:
+            pass
+        return None
+
+    def get_invoice_token(self, obj):
+        try:
+            if hasattr(obj, 'tagihan') and obj.tagihan:
+                return str(obj.tagihan.access_token)
         except Exception:
             pass
         return None
@@ -119,20 +158,18 @@ class PendaftarSerializer(serializers.ModelSerializer):
         return None
 
     def to_internal_value(self, data):
-        # Normalisasi key camelCase dari frontend ke snake_case model Django
         mutable_data = {}
         file_fields = {'file_kk', 'file_akta', 'file_foto', 'file_ijazah', 'file_raport'}
         for key in data:
             value = data.get(key)
             snake_key = re.sub(r'(?<!^)(?=[A-Z])', '_', key).lower()
-            # Abaikan field file jika kosong atau bertipe string 'null'/'undefined'
             if snake_key in file_fields and (value == '' or value == 'null' or value == 'undefined' or value is None):
                 continue
-            # Bersihkan date field jika kosong agar tidak error validasi DateField
             if snake_key == 'tanggal_lahir' and (value == '' or value is None):
                 value = None
             mutable_data[snake_key] = value
         return super().to_internal_value(mutable_data)
+
 
 class JadwalSeleksiSerializer(serializers.ModelSerializer):
     total_peserta = serializers.SerializerMethodField()
@@ -179,4 +216,3 @@ class AdminPendaftarSerializer(serializers.ModelSerializer):
                 "lokasi": obj.jadwal.lokasi,
             }
         return None
-

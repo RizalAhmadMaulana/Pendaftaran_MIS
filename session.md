@@ -1339,6 +1339,57 @@ npm run preview
 3. **Penyusunan Panduan Push GitHub & Deploy Production VPS:**
    - Menyediakan script PowerShell git push lokal dan instruksi `git pull` + `npm run build` pada server VPS production.
 
+---
+
+### Session 45 - 2 Desember 2026 (Security Hardening Menyeluruh, Penyelesaian Fitur Simulasi, & Integrasi Penuh BRI API SNAP untuk Audit & Presentasi BRI)
+
+**Latar Belakang & Tujuan:**
+Persiapan presentasi teknis dan audit keamanan portal **`Pendaftaran_MIS`** bersama tim developer **BRI API SNAP**, sekaligus menutup seluruh celah keamanan (*Critical/High/Medium*) dan menyelesaikan modul pembayaran serta portal siswa/admin agar memenuhi standar *production*.
+
+**1. Security Hardening Backend (`Backend/core/`, `Backend/ppdb/`, `Backend/payment/`):**
+- **`Backend/core/settings.py` & `.env.example`:**
+  - Mengamankan konfigurasi default production: mewajibkan `SECRET_KEY` di `.env` saat `DEBUG=False`, melarang `ALLOWED_HOSTS=['*']` saat production, membatasi `CORS_ALLOWED_ORIGINS` dan `CSRF_TRUSTED_ORIGINS` via `.env`.
+  - Menambahkan dukungan database production PostgreSQL/MySQL via `.env`, `CACHES` (`LocMemCache`), batas upload `5 MB` (`DATA_UPLOAD_MAX_MEMORY_SIZE`, `FILE_UPLOAD_MAX_MEMORY_SIZE`), `TIME_ZONE = 'Asia/Jakarta'`, HTTP Security Headers (`SECURE_CONTENT_TYPE_NOSNIFF`, `X_FRAME_OPTIONS='DENY'`, `HSTS`, `SESSION_COOKIE_SECURE`, `CSRF_COOKIE_SECURE`), serta `LOGGING` terstruktur untuk `bri_api` dan `security`.
+  - Menerapkan *Secure-by-Default* pada DRF (`DEFAULT_PERMISSION_CLASSES: IsAuthenticated`) dan Rate Limiting / Throttling (`login: 10/min`, `daftar: 15/hour`, `status_check: 20/min`, `payment: 40/min`), serta memperketat JWT (`ACCESS_TOKEN_LIFETIME = 2 hours`, `REFRESH_TOKEN_LIFETIME = 1 day`, `ROTATE_REFRESH_TOKENS = True`).
+- **`Backend/ppdb/permissions.py` (Baru) & `Backend/ppdb/views.py`:**
+  - Menghapus `AllowAny` dari **seluruh** endpoint Admin (`AdminStatsAPIView`, `AdminPendaftarListAPIView`, `AdminPendaftarDetailAPIView`, `AdminKeputusanSeleksiAPIView`, `AdminJadwal*`, `AdminAssignJadwalAPIView`) dan menggantinya dengan `IsPPDBAdmin` (`is_authenticated` + `is_staff`/`is_superuser`).
+  - Mengamankan `UnitPendidikanListAPIView`, `UnitPendidikanDetailAPIView`, `GelombangListCreateAPIView`, dan `GelombangDetailAPIView` dengan `IsAdminOrReadOnly` (publik hanya baca, perubahan wajib Admin).
+  - Mengunci `PendaftarSerializer.Meta.read_only_fields` (`status_pembayaran`, `status_dokumen`, `status_seleksi`, `jadwal`, `unit`) agar siswa tidak dapat memanipulasi status pembayaran/kelulusan melalui `PATCH /api/dashboard-data/`.
+  - Memperpanjang format nomor registrasi menjadi 6 digit acak kriptografis (`MIS-2026-xxxxxx`) serta membungkus registrasi dalam `transaction.atomic()`.
+- **`Backend/ppdb/validators.py` (Baru) & Validasi Upload File:**
+  - Validasi server-side ukuran maks `2 MB`, ekstensi `.jpg/.jpeg/.png/.pdf`, pengecekan **magic bytes** header file (mencegah file `.html`/`.svg`/`.php` yang disamarkan), serta penamaan file acak UUID (`safe_dokumen_upload_path`, `safe_bukti_upload_path`).
+- **Endpoint Baru yang Sebelumnya Masih Simulasi:**
+  - `POST /api/cek-status/` (`CekStatusPublikAPIView`): pengecekan status pendaftaran & kelulusan nyata yang mewajibkan kecocokan **No. Registrasi + Tanggal Lahir** tanpa membocorkan data sensitif (NIK/HP/alamat).
+  - `POST /api/change-password/` (`ChangePasswordAPIView`): ubah kata sandi nyata dengan `validate_password` Django.
+
+**2. Integrasi Penuh BRI API SNAP (`Backend/payment/`):**
+- **`Backend/payment/models.py` & `admin.py`:**
+  - Menghapus seluruh kredensial Sandbox hardcoded (`bri_client_id`, `bri_client_secret`, `merchant_id`, `terminal_id`) dari nilai default model.
+  - Menambahkan field `access_token` (UUID proteksi invoice anti-IDOR), `kode_voucher`, `potongan_voucher`, `metode_pembayaran` (`QRIS`/`BRIVA`/`MANUAL`), `partner_reference_no`, `bri_reference_no`, `qris_expired_at`, `briva_no`, `briva_expired_at`, dan `paid_at` pada `TagihanPendaftaran`.
+  - Menambahkan model `VoucherDiskon` (validasi kupon diskon server-side) dan `PaymentTransactionLog` (audit trail resmi seluruh transaksi BRI SNAP tanpa menyimpan secret/token).
+- **`Backend/payment/bri_api.py`:**
+  - Pembacaan kredensial & RSA PEM key memprioritaskan `.env` (`BRI_PRIVATE_KEY_PATH`, `BRI_BANK_PUBLIC_KEY_PATH`), format timestamp SNAP BI `+07:00` (`Asia/Jakarta`), generator `X-EXTERNAL-ID` & `partnerReferenceNo` unik per transaksi, serta **caching B2B Access Token** (mencegah rate-limit).
+  - Menghapus fungsi stub simulasi `return True` dan menggantinya dengan endpoint riil:
+    - `generate_qris_dynamic()` (`POST /snap/v1.1/qr/qr-mpm-generate`)
+    - `query_qris_status()` (`POST /snap/v1.0/qr/qr-mpm-query`)
+    - `create_briva()` (`POST /snap/v1.0/transfer-va/create-va`)
+    - `inquiry_briva_status()` (`POST /snap/v1.0/transfer-va/inquiry-va`)
+    - `verify_bri_callback_signature()` (validasi window `X-TIMESTAMP` + verifikasi RSA/HMAC signature inbound)
+    - `mark_tagihan_paid()` dengan `select_for_update()` atomik, idempotensi callback ganda, dan pengecekan kecocokan nominal.
+- **`Backend/payment/views.py` & `urls.py`:**
+  - Proteksi IDOR `_is_authorized_for_tagihan` pada detail tagihan, upload bukti, regenerate kode bayar, cek status, dan voucher (wajib JWT pemilik/admin atau `X-Invoice-Token` / `?token=` yang cocok).
+  - Menambahkan endpoint `POST /api/payment/regenerate/<no_registrasi>/`, `POST /api/payment/apply-voucher/<no_registrasi>/`, `POST /api/payment/bri/callback/qris/`, `POST /api/payment/bri/callback/briva/`, dan `GET /api/payment/admin/logs/` (khusus Admin).
+
+**3. Pembaruan & Pembersihan Frontend (`Frontend/src/`):**
+- Menghapus import legacy `AdminJadwalManager` di `App.jsx` dan menambahkan proteksi `DashboardLayout.jsx` & `JadwalSeleksi.jsx`.
+- Memperketat `axiosInstance.js` dan menghubungkan seluruh halaman Admin (`AdminDashboard`, `AdminUnitManager`, `AdminPendaftarManager`, `AdminInputJadwal`, `AdminMonitoringJadwal`, `AdminKeputusanSeleksi`) serta Portal Siswa (`TagihanKeuangan`, `JadwalSeleksi`, `PengaturanAkun`) agar mengirim JWT Bearer token via `axiosInstance`.
+- Memperbaiki status `LUNAS` hardcoded pada `TagihanKeuangan.jsx`, mengganti simulasi pada `PengaturanAkun.jsx` (`/change-password/`) & `LoginPeserta.jsx` (`/cek-status/`), dan menyelaraskan teks metode pembayaran pada `Home.jsx`.
+- Memperbarui `FormDaftarAwal.jsx` & `TagihanPembayaran.jsx` untuk meneruskan `invoice_token`, menghapus fallback `status: 'PAID'` palsu, menghubungkan voucher server-side, serta menyediakan switcher **QRIS Dinamis BRI** & **Virtual Account BRIVA** lengkap dengan tombol Generate Ulang & Cek Status riil ke BRI SNAP.
+
+**4. Panduan Deployment & GitHub:**
+- Memperbarui `.gitignore` agar `Backend/media/bukti_bayar/` dan `Backend/staticfiles/` tidak ter-commit, serta membuat `TUTORIAL_DEPLOY_BRI.md` berisi langkah migrasi DB lokal, deployment VPS production, dan script PowerShell push GitHub.
+
+
 
 
 

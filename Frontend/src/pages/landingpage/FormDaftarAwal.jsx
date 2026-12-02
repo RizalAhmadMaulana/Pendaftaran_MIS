@@ -25,6 +25,7 @@ export default function FormDaftarAwal() {
 
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [generatedRegNo, setGeneratedRegNo] = useState('');
+  const [generatedInvoiceToken, setGeneratedInvoiceToken] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Berkas Dokumen Upload State & Konfigurasi Dinamis Unit
@@ -209,11 +210,17 @@ export default function FormDaftarAwal() {
       if (response.status === 201 || response.ok) {
         const responseData = await response.json();
         setGeneratedRegNo(responseData.no_registrasi);
+        const invToken = responseData.invoice_token || '';
+        setGeneratedInvoiceToken(invToken);
+        if (invToken && responseData.no_registrasi) {
+          sessionStorage.setItem(`invoice_token_${responseData.no_registrasi}`, invToken);
+        }
         setShowSuccessModal(true);
       } else {
         const errorData = await response.json().catch(() => ({}));
         console.error('Error response backend:', errorData);
-        let errorMsg = 'Terjadi kesalahan saat menyimpan data.';
+        const firstVal = Object.values(errorData)[0];
+        let errorMsg = Array.isArray(firstVal) ? firstVal[0] : (typeof firstVal === 'string' ? firstVal : 'Terjadi kesalahan saat menyimpan data.');
         if (errorData.unit) {
           errorMsg = Array.isArray(errorData.unit) ? errorData.unit[0] : errorData.unit;
         } else if (errorData.detail) {
@@ -230,11 +237,13 @@ export default function FormDaftarAwal() {
   };
 
   const handleLanjutPembayaran = () => {
-    navigate(`/tagihan/${generatedRegNo}`, {
+    const tokenQuery = generatedInvoiceToken ? `?token=${encodeURIComponent(generatedInvoiceToken)}` : '';
+    navigate(`/tagihan/${generatedRegNo}${tokenQuery}`, {
       state: {
         nama: formData.namaLengkap,
         regNo: generatedRegNo,
         unitId: currentUnitId,
+        invoiceToken: generatedInvoiceToken,
       },
     });
   };

@@ -117,8 +117,8 @@ const steps = [
   },
   {
     id: 2, title: 'Pembayaran', icon: <FaCreditCard className="text-2xl" />,
-    description: 'Lakukan pembayaran biaya pendaftaran melalui transfer bank ke rekening yang telah ditentukan. Upload bukti pembayaran untuk verifikasi.',
-    details: ['Biaya pendaftaran sebesar Rp 250.000 + kode unik', 'Transfer ke rekening BSI atas nama PSHB MIS', 'Upload bukti transfer melalui portal', 'Tunggu verifikasi admin (maks. 1x24 jam)'],
+    description: 'Lakukan pembayaran biaya formulir pendaftaran secara instan melalui QRIS Dinamis atau Virtual Account BRI (BRIVA), maupun upload bukti transfer.',
+    details: ['Nominal tagihan formulir sesuai jenjang unit + kode unik', 'Bayar cepat via QRIS BRI (support seluruh m-Banking & e-Wallet) atau BRIVA', 'Terverifikasi real-time otomatis oleh gateway BRI SNAP', 'Cadangan upload bukti transfer manual jika diperlukan']
   },
   {
     id: 3, title: 'Pengisian Berkas', icon: <FaFileAlt className="text-2xl" />,

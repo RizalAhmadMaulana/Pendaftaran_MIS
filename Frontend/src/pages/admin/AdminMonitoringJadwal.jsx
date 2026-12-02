@@ -1,7 +1,6 @@
-import { getBaseApiUrl, getBackendOrigin } from '../../api/axiosInstance';
+import axiosInstance from '../../api/axiosInstance';
 import { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import axios from 'axios';
 import {
   BiPencil,
   BiTrash,
@@ -115,7 +114,7 @@ export default function AdminMonitoringJadwal() {
   };
 
   useEffect(() => {
-    axios.get(`${getBaseApiUrl()}/units/`)
+    axiosInstance.get('/units/')
       .then(res => {
         if (Array.isArray(res.data) && res.data.length > 0) {
           const mapped = [
@@ -134,18 +133,18 @@ export default function AdminMonitoringJadwal() {
   const fetchJadwal = async () => {
     setLoading(true);
     try {
-      let url = `${getBaseApiUrl()}/admin/jadwal/?`;
+      let url = '/admin/jadwal/?';
       if (selectedUnit && selectedUnit !== 'semua') {
-        url += `unit=${selectedUnit}&`;
+        url += `unit=${encodeURIComponent(selectedUnit)}&`;
       }
       if (filterTanggal) {
-        url += `tanggal=${filterTanggal}&`;
+        url += `tanggal=${encodeURIComponent(filterTanggal)}&`;
       }
       if (searchTerm) {
-        url += `search=${searchTerm}&`;
+        url += `search=${encodeURIComponent(searchTerm)}&`;
       }
 
-      const res = await axios.get(url);
+      const res = await axiosInstance.get(url);
       setJadwalList(res.data);
     } catch (err) {
       console.error('Gagal mengambil jadwal seleksi:', err);
@@ -191,7 +190,7 @@ export default function AdminMonitoringJadwal() {
     setActiveModal('peserta');
     setPesertaLoading(true);
     try {
-      const res = await axios.get(`${getBaseApiUrl()}/admin/jadwal/${jadwal.id}/peserta/`);
+      const res = await axiosInstance.get(`/admin/jadwal/${jadwal.id}/peserta/`);
       setPesertaList(res.data);
     } catch (err) {
       console.error('Gagal memuat peserta jadwal:', err);
@@ -203,7 +202,7 @@ export default function AdminMonitoringJadwal() {
   // Save Edit (Simpan Saja vs Simpan & Kirim WA)
   const handleSaveEdit = async (withWa = false) => {
     try {
-      await axios.patch(`${getBaseApiUrl()}/admin/jadwal/${selectedJadwal.id}/`, editForm);
+      await axiosInstance.patch(`/admin/jadwal/${selectedJadwal.id}/`, editForm);
       const msg = withWa
         ? 'Jadwal berhasil diperbarui & notifikasi WhatsApp disiapkan!'
         : 'Jadwal seleksi berhasil diperbarui!';
@@ -219,7 +218,7 @@ export default function AdminMonitoringJadwal() {
   // Confirm Delete
   const handleConfirmDelete = async () => {
     try {
-      await axios.delete(`${getBaseApiUrl()}/admin/jadwal/${selectedJadwal.id}/`);
+      await axiosInstance.delete(`/admin/jadwal/${selectedJadwal.id}/`);
       triggerNotification('Jadwal seleksi berhasil dihapus!');
       setActiveModal(null);
       fetchJadwal();

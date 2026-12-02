@@ -1,6 +1,6 @@
-import { getBaseApiUrl, getBackendOrigin } from '../../api/axiosInstance';
+import axiosInstance, { getBackendOrigin } from '../../api/axiosInstance';
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import {
   FaCreditCard,
   FaCheckCircle,
@@ -33,19 +33,12 @@ export default function TagihanKeuangan() {
       return;
     }
     try {
-      const res = await fetch(`${getBaseApiUrl()}/dashboard-data/`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setDataSiswa(data);
-        if (data.nama_lengkap) {
-          localStorage.setItem('user_name', data.nama_lengkap);
-          window.dispatchEvent(new Event('user_profile_updated'));
-        }
-      } else {
-        localStorage.removeItem('access_token');
-        navigate('/login');
+      const res = await axiosInstance.get('/dashboard-data/');
+      const data = res.data;
+      setDataSiswa(data);
+      if (data.nama_lengkap) {
+        localStorage.setItem('user_name', data.nama_lengkap);
+        window.dispatchEvent(new Event('user_profile_updated'));
       }
     } catch (err) {
       console.error('Error fetching dashboard-data:', err);
@@ -71,22 +64,16 @@ export default function TagihanKeuangan() {
     setIsUploadingBukti(true);
     setUploadSuccess('');
     try {
-      const res = await fetch(
-        `${getBaseApiUrl()}/payment/upload-bukti/${dataSiswa.no_registrasi}/`,
-        {
-          method: 'POST',
-          body: formData
-        }
+      await axiosInstance.post(
+        `/payment/upload-bukti/${dataSiswa.no_registrasi}/`,
+        formData,
+        { headers: { 'Content-Type': 'multipart/form-data' } }
       );
-      if (res.ok) {
-        setUploadSuccess('Bukti pembayaran berhasil diunggah!');
-        await fetchData();
-      } else {
-        alert('Gagal mengunggah bukti pembayaran.');
-      }
+      setUploadSuccess('Bukti pembayaran berhasil diunggah!');
+      await fetchData();
     } catch (err) {
       console.error('Error uploading bukti:', err);
-      alert('Koneksi terputus saat mengunggah file.');
+      alert(err.response?.data?.error || 'Gagal mengunggah bukti pembayaran.');
     } finally {
       setIsUploadingBukti(false);
     }
@@ -108,6 +95,11 @@ export default function TagihanKeuangan() {
   if (!dataSiswa) return null;
 
   const tagihan = dataSiswa.tagihan;
+  const isPaid =
+    tagihan?.status === 'PAID' ||
+    tagihan?.status === 'LUNAS' ||
+    dataSiswa.status_pembayaran === 'LUNAS' ||
+    dataSiswa.status_pembayaran === 'PAID';
   const nominalTotal = tagihan?.total_tagihan ?? 250000;
   const biayaPokok = tagihan?.biaya_pokok ?? 250000;
   const kodeUnik = tagihan?.kode_unik ?? 0;
@@ -137,32 +129,53 @@ export default function TagihanKeuangan() {
           </p>
         </div>
 
-        <button
-          onClick={() => setIsModalKwitansiOpen(true)}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-secondary hover:bg-emerald-600 text-white font-bold text-xs sm:text-sm shadow-sm transition-all self-start sm:self-auto cursor-pointer"
-        >
-          <FaPrint />
-          <span>Cetak Kwitansi Resmi</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          {!isPaid && (
+            <Link
+              to={`/tagihan/${dataSiswa.no_registrasi}`}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-bold text-xs sm:text-sm shadow-sm transition-all"
+            >
+              <FaCreditCard />
+              <span>Bayar Sekarang (QRIS / BRIVA)</span>
+            </Link>
+          )}
+          <button
+            onClick={() => setIsModalKwitansiOpen(true)}
+            disabled={!isPaid}
+            title={!isPaid ? 'Kwitansi resmi tersedia setelah pembayaran lunas' : 'Cetak Kwitansi Resmi'}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-secondary hover:bg-emerald-600 text-white font-bold text-xs sm:text-sm shadow-sm transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <FaPrint />
+            <span>Cetak Kwitansi Resmi</span>
+          </button>
+        </div>
       </div>
 
       {/* ==============================================================
-          1. CARD RIWAYAT PELUNASAN FORMULIR (STATUS SUDAH LUNAS)
+          1. CARD RIWAYAT PELUNASAN FORMULIR (DINAMIS SESUAI STATUS BAYAR)
           ============================================================== */}
-      <div className="bg-white rounded-[10px] p-6 border-t-[5px] border-[#2ECC71] shadow-[0_4px_15px_rgba(0,0,0,0.05)] border-x border-b border-slate-200 space-y-5">
+      <div className={`bg-white rounded-[10px] p-6 border-t-[5px] ${isPaid ? 'border-[#2ECC71]' : 'border-amber-500'} shadow-[0_4px_15px_rgba(0,0,0,0.05)] border-x border-b border-slate-200 space-y-5`}>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-4 border-b border-slate-100 gap-3">
           <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 flex items-center justify-center font-black text-lg shadow-xs">
+            <div className={`w-10 h-10 rounded-xl border flex items-center justify-center font-black text-lg shadow-xs ${
+              isPaid ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200'
+            }`}>
               <FaReceipt />
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-black text-slate-900">
-                  Bukti Pelunasan Biaya Pendaftaran
+                  {isPaid ? 'Bukti Pelunasan Biaya Pendaftaran' : 'Rincian Tagihan Biaya Pendaftaran'}
                 </h2>
-                <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
-                  LUNAS ✓
-                </span>
+                {isPaid ? (
+                  <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300">
+                    LUNAS ✓
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-300">
+                    MENUNGGU PEMBAYARAN
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-500">
                 Pendaftaran Unit {dataSiswa.unit?.toUpperCase() || 'SD'} Tahun Ajaran 2026/2027
@@ -170,13 +183,23 @@ export default function TagihanKeuangan() {
             </div>
           </div>
 
-          <button
-            onClick={() => setIsModalKwitansiOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-black border border-emerald-300 transition-colors cursor-pointer self-start sm:self-auto"
-          >
-            <FaPrint className="text-xs text-emerald-700" />
-            <span>Lihat Kwitansi Resmi</span>
-          </button>
+          {isPaid ? (
+            <button
+              onClick={() => setIsModalKwitansiOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-black border border-emerald-300 transition-colors cursor-pointer self-start sm:self-auto"
+            >
+              <FaPrint className="text-xs text-emerald-700" />
+              <span>Lihat Kwitansi Resmi</span>
+            </button>
+          ) : (
+            <Link
+              to={`/tagihan/${dataSiswa.no_registrasi}`}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-primary hover:bg-emerald-900 text-white text-xs font-black transition-colors self-start sm:self-auto"
+            >
+              <FaCreditCard className="text-xs" />
+              <span>Buka Halaman Pembayaran BRI</span>
+            </Link>
+          )}
         </div>
 
         {/* Tabel Rincian Pembayaran */}
@@ -215,10 +238,16 @@ export default function TagihanKeuangan() {
                   Rp {nominalTotal.toLocaleString('id-ID')}
                 </td>
                 <td className="py-4 px-4">
-                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-2xs">
-                    <FaCheckCircle className="text-xs text-emerald-700" />
-                    LUNAS
-                  </span>
+                  {isPaid ? (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-emerald-100 text-emerald-800 border border-emerald-300 shadow-2xs">
+                      <FaCheckCircle className="text-xs text-emerald-700" />
+                      LUNAS
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-black bg-amber-100 text-amber-800 border border-amber-300 shadow-2xs">
+                      BELUM LUNAS
+                    </span>
+                  )}
                 </td>
               </tr>
             </tbody>

@@ -1,5 +1,10 @@
 from django.db import models
 from django.utils import timezone
+from .validators import (
+    safe_dokumen_upload_path,
+    validate_uploaded_document,
+    validate_uploaded_image,
+)
 
 def default_syarat_pendaftaran():
     return [
@@ -129,12 +134,12 @@ class Pendaftar(models.Model):
     status_pembayaran = models.CharField(max_length=30, default='PENDING')
     created_at = models.DateTimeField(auto_now_add=True)
 
-    # Dokumen & File Upload
-    file_kk = models.FileField(upload_to='dokumen/', blank=True, null=True)
-    file_akta = models.FileField(upload_to='dokumen/', blank=True, null=True)
-    file_foto = models.FileField(upload_to='dokumen/', blank=True, null=True)
-    file_ijazah = models.FileField(upload_to='dokumen/', blank=True, null=True)
-    file_raport = models.FileField(upload_to='dokumen/', blank=True, null=True)
+    # Dokumen & File Upload (Tervalidasi ukuran, ekstensi, magic bytes, & nama UUID acak)
+    file_kk = models.FileField(upload_to=safe_dokumen_upload_path, validators=[validate_uploaded_document], blank=True, null=True)
+    file_akta = models.FileField(upload_to=safe_dokumen_upload_path, validators=[validate_uploaded_document], blank=True, null=True)
+    file_foto = models.FileField(upload_to=safe_dokumen_upload_path, validators=[validate_uploaded_image], blank=True, null=True)
+    file_ijazah = models.FileField(upload_to=safe_dokumen_upload_path, validators=[validate_uploaded_document], blank=True, null=True)
+    file_raport = models.FileField(upload_to=safe_dokumen_upload_path, validators=[validate_uploaded_document], blank=True, null=True)
     
     # Status Tambahan
     status_dokumen = models.CharField(max_length=50, default='BELUM LENGKAP')

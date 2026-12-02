@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { FaLock, FaKey, FaCheckCircle, FaExclamationCircle } from 'react-icons/fa';
+import axiosInstance from '../../api/axiosInstance';
 
 export default function PengaturanAkun() {
   const [formData, setFormData] = useState({
@@ -7,6 +8,7 @@ export default function PengaturanAkun() {
     newPassword: '',
     confirmPassword: '',
   });
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [notification, setNotification] = useState(null);
 
@@ -15,16 +17,17 @@ export default function PengaturanAkun() {
     setFormData((prev) => ({ ...prev, [name]: value }));
   };
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    setNotification(null);
 
     if (!formData.oldPassword || !formData.newPassword || !formData.confirmPassword) {
       setNotification({ type: 'error', message: 'Semua kolom kata sandi wajib diisi.' });
       return;
     }
 
-    if (formData.newPassword.length < 6) {
-      setNotification({ type: 'error', message: 'Kata sandi baru minimal harus 6 karakter.' });
+    if (formData.newPassword.length < 8) {
+      setNotification({ type: 'error', message: 'Kata sandi baru minimal harus 8 karakter.' });
       return;
     }
 
@@ -33,16 +36,35 @@ export default function PengaturanAkun() {
       return;
     }
 
-    // Success simulation
-    setNotification({
-      type: 'success',
-      message: 'Kata sandi berhasil diperbarui! Gunakan kata sandi baru untuk login selanjutnya.',
-    });
-    setFormData({
-      oldPassword: '',
-      newPassword: '',
-      confirmPassword: '',
-    });
+    setIsSubmitting(true);
+    try {
+      await axiosInstance.post('/change-password/', {
+        old_password: formData.oldPassword,
+        new_password: formData.newPassword,
+        confirm_password: formData.confirmPassword,
+      });
+
+      setNotification({
+        type: 'success',
+        message: 'Kata sandi berhasil diperbarui! Gunakan kata sandi baru untuk login selanjutnya.',
+      });
+      setFormData({
+        oldPassword: '',
+        newPassword: '',
+        confirmPassword: '',
+      });
+    } catch (err) {
+      const errData = err.response?.data || {};
+      const firstErr =
+        errData.old_password?.[0] ||
+        errData.new_password?.[0] ||
+        errData.confirm_password?.[0] ||
+        errData.detail ||
+        'Gagal memperbarui kata sandi.';
+      setNotification({ type: 'error', message: firstErr });
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   return (
@@ -142,10 +164,11 @@ export default function PengaturanAkun() {
           <div className="pt-2">
             <button
               type="submit"
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 py-3 rounded-xl bg-primary hover:bg-primary/90 text-white font-bold text-sm shadow-md transition-all cursor-pointer"
+              disabled={isSubmitting}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-8 py-3 rounded-xl bg-primary hover:bg-primary/90 text-white font-bold text-sm shadow-md transition-all cursor-pointer disabled:opacity-60"
             >
               <FaKey className="text-xs" />
-              <span>Simpan Kata Sandi</span>
+              <span>{isSubmitting ? 'Menyimpan...' : 'Simpan Kata Sandi'}</span>
             </button>
           </div>
         </form>

@@ -16,7 +16,6 @@ import LoginPeserta from './pages/landingpage/LoginPeserta';
 import AdminLayout from './pages/admin/AdminLayout';
 import AdminDashboard from './pages/admin/AdminDashboard';
 import AdminUnitManager from './pages/admin/AdminUnitManager';
-import AdminJadwalManager from './pages/admin/AdminJadwalManager';
 import AdminInputJadwal from './pages/admin/AdminInputJadwal';
 import AdminMonitoringJadwal from './pages/admin/AdminMonitoringJadwal';
 import AdminKeputusanSeleksi from './pages/admin/AdminKeputusanSeleksi';

@@ -43,13 +43,16 @@ export default function LoginPeserta({ defaultTab: propDefaultTab }) {
     tanggalLahir: '',
   });
 
-  // Demo status result
+  // Cek status state
   const [statusResult, setStatusResult] = useState(null);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const [statusError, setStatusError] = useState('');
 
   const handleTabChange = (tab) => {
     setActiveTab(tab);
     setSearchParams({ tab });
     setStatusResult(null);
+    setStatusError('');
   };
 
   const handleLoginSubmit = async (e) => {
@@ -83,23 +86,51 @@ export default function LoginPeserta({ defaultTab: propDefaultTab }) {
   };
 
 
-  const handleStatusSubmit = (e) => {
+  const handleStatusSubmit = async (e) => {
     e.preventDefault();
-    if (!statusForm.noPendaftaran) {
-      alert('Mohon masukkan nomor pendaftaran.');
+    setStatusError('');
+    setStatusResult(null);
+
+    if (!statusForm.noPendaftaran || !statusForm.tanggalLahir) {
+      setStatusError('Nomor Pendaftaran dan Tanggal Lahir wajib diisi untuk verifikasi identitas.');
       return;
     }
 
-    // Simulasi hasil pengecekan status
-    setStatusResult({
-      noPendaftaran: statusForm.noPendaftaran.toUpperCase(),
-      namaSiswa: 'Ahmad Zaki Mubarok',
-      unit: 'SD Mentari Islamic School Klaten',
-      tanggalDaftar: '12 Oktober 2026',
-      status: 'Lolos Verifikasi Berkas (Gelombang 1)',
-      tahapBerikutnya: 'Tes Observasi & Pemetaan Karakter Qurani (Jadwal menyusul via WhatsApp)',
-      statusTagihan: 'Lunas / Terverifikasi',
-    });
+    setStatusLoading(true);
+    try {
+      const response = await fetch(`${getBaseApiUrl()}/cek-status/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          no_registrasi: statusForm.noPendaftaran.trim().toUpperCase(),
+          tanggal_lahir: statusForm.tanggalLahir,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        const bayarOk = data.status_pembayaran === 'PAID' || data.status_pembayaran === 'LUNAS';
+        setStatusResult({
+          noPendaftaran: data.no_registrasi,
+          namaSiswa: data.nama_lengkap,
+          unit: data.unit,
+          tanggalDaftar: data.tanggal_daftar,
+          status: data.status_seleksi || 'BELUM PENGUMUMAN',
+          statusDokumen: data.status_dokumen || 'BELUM LENGKAP',
+          statusTagihan: bayarOk ? 'Lunas / Terverifikasi' : 'Menunggu Pembayaran',
+          tahapBerikutnya: data.jadwal_seleksi
+            ? `Jadwal Tes Seleksi: ${data.jadwal_seleksi}`
+            : bayarOk
+            ? 'Silakan login ke Portal Siswa untuk melengkapi berkas dan memantau jadwal seleksi.'
+            : 'Segera selesaikan pembayaran tagihan formulir agar berkas dapat diverifikasi panitia.',
+        });
+      } else {
+        setStatusError(data.error || data.detail || 'Data pendaftar tidak ditemukan atau tanggal lahir tidak cocok.');
+      }
+    } catch (err) {
+      setStatusError('Koneksi ke server gagal. Silakan coba beberapa saat lagi.');
+    } finally {
+      setStatusLoading(false);
+    }
   };
 
   return (
@@ -339,24 +370,32 @@ export default function LoginPeserta({ defaultTab: propDefaultTab }) {
                   {/* Tanggal Lahir Calon Siswa */}
                   <div>
                     <label className="block text-xs font-bold text-gray-700 mb-1.5">
-                      Tanggal Lahir Calon Siswa (Opsional / Verifikasi)
+                      Tanggal Lahir Calon Siswa <span className="text-red-500">*</span>
                     </label>
                     <div className="relative">
                       <input
                         type="date"
                         value={statusForm.tanggalLahir}
                         onChange={(e) => setStatusForm({ ...statusForm, tanggalLahir: e.target.value })}
+                        required
                         className="w-full bg-slate-50 border border-gray-200 rounded-xl px-3.5 py-2.5 text-xs sm:text-sm text-gray-900 focus:bg-white focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 transition-all outline-none"
                       />
                     </div>
                   </div>
 
+                  {statusError && (
+                    <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-700">
+                      {statusError}
+                    </div>
+                  )}
+
                   {/* Submit Button */}
                   <button
                     type="submit"
-                    className="w-full bg-gradient-to-r from-emerald-600 via-primary to-emerald-700 hover:from-emerald-700 hover:to-emerald-800 text-white py-3.5 rounded-xl font-bold text-sm shadow-md shadow-emerald-900/15 hover:shadow-lg transition-all cursor-pointer mt-2"
+                    disabled={statusLoading}
+                    className="w-full bg-gradient-to-r from-emerald-600 via-primary to-emerald-700 hover:from-emerald-700 hover:to-emerald-800 text-white py-3.5 rounded-xl font-bold text-sm shadow-md shadow-emerald-900/15 hover:shadow-lg transition-all cursor-pointer mt-2 disabled:opacity-60"
                   >
-                    Cek Status Pendaftaran
+                    {statusLoading ? 'Memeriksa Data...' : 'Cek Status Pendaftaran'}
                   </button>
                 </form>
 

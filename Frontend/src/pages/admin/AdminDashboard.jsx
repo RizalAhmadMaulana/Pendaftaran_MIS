@@ -1,4 +1,4 @@
-import { getBaseApiUrl, getBackendOrigin } from '../../api/axiosInstance';
+import axiosInstance from '../../api/axiosInstance';
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -23,11 +23,8 @@ export default function AdminDashboard() {
   const fetchStats = async () => {
     setIsRefreshing(true);
     try {
-      const res = await fetch(`${getBaseApiUrl()}/admin/stats/`);
-      if (res.ok) {
-        const data = await res.json();
-        setStats(data);
-      }
+      const res = await axiosInstance.get('/admin/stats/');
+      setStats(res.data);
     } catch (err) {
       console.error('Error fetching admin stats:', err);
     } finally {

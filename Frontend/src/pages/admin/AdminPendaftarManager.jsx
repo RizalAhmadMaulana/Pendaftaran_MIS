@@ -1,4 +1,4 @@
-import { getBaseApiUrl, getBackendOrigin } from '../../api/axiosInstance';
+import axiosInstance, { getBackendOrigin } from '../../api/axiosInstance';
 import { useState, useEffect } from 'react';
 import {
   FaUsers,
@@ -34,9 +34,9 @@ export default function AdminPendaftarManager() {
   const [unitFilterOptions, setUnitFilterOptions] = useState(['TPA', 'KB', 'TK', 'SD', 'SMP', 'SMA']);
 
   useEffect(() => {
-    fetch(`${getBaseApiUrl()}/units/`)
-      .then(res => res.json())
-      .then(data => {
+    axiosInstance.get('/units/')
+      .then(res => {
+        const data = res.data;
         if (Array.isArray(data) && data.length > 0) {
           const list = data.map(u => u.kategori_label || u.kode?.toUpperCase());
           setUnitFilterOptions([...new Set(list)]);
@@ -74,11 +74,8 @@ export default function AdminPendaftarManager() {
       if (filterPembayaran !== 'Semua') params.append('pembayaran', filterPembayaran);
       if (filterSeleksi !== 'Semua') params.append('seleksi', filterSeleksi);
 
-      const res = await fetch(`${getBaseApiUrl()}/admin/pendaftar/?${params.toString()}`);
-      if (res.ok) {
-        const data = await res.json();
-        setPendaftarList(data);
-      }
+      const res = await axiosInstance.get(`/admin/pendaftar/?${params.toString()}`);
+      setPendaftarList(res.data);
     } catch (err) {
       console.error('Error fetching pendaftar list:', err);
     } finally {
@@ -99,26 +96,16 @@ export default function AdminPendaftarManager() {
     if (!selectedPendaftar) return;
     setIsUpdating(true);
     try {
-      const res = await fetch(`${getBaseApiUrl()}/admin/pendaftar/${selectedPendaftar.id}/`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(fields),
-      });
-
-      if (res.ok) {
-        const updated = await res.json();
-        setSelectedPendaftar(updated);
-        // Refresh master list
-        setPendaftarList((prev) =>
-          prev.map((item) => (item.id === updated.id ? updated : item))
-        );
-        triggerNotification('Data pendaftar berhasil diperbarui!');
-      } else {
-        alert('Gagal memperbarui status pendaftar.');
-      }
+      const res = await axiosInstance.patch(`/admin/pendaftar/${selectedPendaftar.id}/`, fields);
+      const updated = res.data;
+      setSelectedPendaftar(updated);
+      setPendaftarList((prev) =>
+        prev.map((item) => (item.id === updated.id ? updated : item))
+      );
+      triggerNotification('Data pendaftar berhasil diperbarui!');
     } catch (err) {
       console.error('Update status error:', err);
-      alert('Terjadi kesalahan koneksi.');
+      alert(err.response?.data?.detail || 'Gagal memperbarui status pendaftar.');
     } finally {
       setIsUpdating(false);
     }
@@ -131,19 +118,13 @@ export default function AdminPendaftarManager() {
     }
 
     try {
-      const res = await fetch(`${getBaseApiUrl()}/admin/pendaftar/${id}/`, {
-        method: 'DELETE',
-      });
-      if (res.ok || res.status === 204) {
-        setSelectedPendaftar(null);
-        setPendaftarList((prev) => prev.filter((item) => item.id !== id));
-        triggerNotification('Data pendaftar berhasil dihapus!');
-      } else {
-        alert('Gagal menghapus pendaftar.');
-      }
+      await axiosInstance.delete(`/admin/pendaftar/${id}/`);
+      setSelectedPendaftar(null);
+      setPendaftarList((prev) => prev.filter((item) => item.id !== id));
+      triggerNotification('Data pendaftar berhasil dihapus!');
     } catch (err) {
       console.error('Delete error:', err);
-      alert('Terjadi kesalahan saat menghapus data.');
+      alert(err.response?.data?.detail || 'Gagal menghapus data pendaftar.');
     }
   };
 
@@ -604,9 +585,10 @@ export default function AdminPendaftarManager() {
                         </span>
                       </div>
                       <div>
-                        <span className="text-gray-500 block">Dibuat Pada:</span>
-                        <span className="text-gray-700">
-                          {selectedPendaftar.created_at ? new Date(selectedPendaftar.created_at).toLocaleString('id-ID') : '-'}
+                        <span className="text-gray-500 block">Metode / Ref BRI:</span>
+                        <span className="font-mono font-bold text-gray-700">
+                          {selectedPendaftar.tagihan?.metode_pembayaran || 'QRIS'}
+                          {selectedPendaftar.tagihan?.bri_reference_no ? ` (${selectedPendaftar.tagihan.bri_reference_no})` : ''}
                         </span>
                       </div>
                     </div>

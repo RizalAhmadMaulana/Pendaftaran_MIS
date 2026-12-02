@@ -50,7 +50,7 @@ axiosInstance.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Response Interceptor: Tangani error 401 Unauthorized secara elegan
+// Response Interceptor: Tangani error 401/403 secara elegan
 axiosInstance.interceptors.response.use(
   (response) => response,
   (error) => {
@@ -58,6 +58,14 @@ axiosInstance.interceptors.response.use(
       if (typeof window !== 'undefined' && !window.location.pathname.includes('/login')) {
         localStorage.removeItem('access_token');
         localStorage.removeItem('refresh_token');
+        localStorage.removeItem('user_role');
+        localStorage.removeItem('user_name');
+        if (
+          window.location.pathname.startsWith('/admin-portal') ||
+          window.location.pathname.startsWith('/dashboard')
+        ) {
+          window.location.href = '/login';
+        }
       }
     }
     return Promise.reject(error);
