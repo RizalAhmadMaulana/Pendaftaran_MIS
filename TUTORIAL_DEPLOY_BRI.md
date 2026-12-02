@@ -85,76 +85,113 @@ npm run dev
 
 ---
 
-## 3. Langkah Deployment di VPS Production (Ubuntu / Linux)
+## 3. Langkah Deployment di VPS Production (CloudPanel + PM2 — Setup Asli Server)
 
-### Step 1 — Siapkan `.env` & RSA Keys di Server Production (WAJIB!)
-1. Pastikan file `private_key.pem` (untuk sign ke BRI) dan `bri_bank_public_key.pem` (dari BRI, untuk verifikasi webhook callback) diletakkan di lokasi aman luar webroot (misal `/etc/ssl/ppdb-bri/`), dengan permission ketat:
-   ```bash
-   sudo chown www-data:www-data /etc/ssl/ppdb-bri/*.pem
-   sudo chmod 600 /etc/ssl/ppdb-bri/private_key.pem
-   sudo chmod 644 /etc/ssl/ppdb-bri/bri_bank_public_key.pem
-   ```
-2. Pastikan isi `/path/to/Pendaftaran_MIS/Backend/.env` di VPS sudah diset untuk **Production**:
-   ```ini
-   DJANGO_ENV=production
-   DEBUG=False
-   SECRET_KEY=<isi-64-karakter-acak-sangat-kuat>
-   ALLOWED_HOSTS=ppdb.mentariku.org,api-ppdb.mentariku.org
-   CORS_ORIGIN=https://ppdb.mentariku.org
-   CSRF_ORIGIN=https://ppdb.mentariku.org
+> **Identitas Server & Path Asli Production `pendaftaran.mentariku.org`:**
+> - **SSH User Aktif:** `mentariku-laporan` *(Catatan: meski di CloudPanel Settings tertera Site User `mentariku-pendaftaran`, di Vhost CloudPanel direktori aktif diarahkan ke milik `mentariku-laporan` — jangan menjalankan command di `/home/mentariku-pendaftaran/...` karena akan `Permission denied`.)*
+> - **Root Project:** `/home/mentariku-laporan/htdocs/Pendaftaran_MIS`
+> - **Frontend Build (Vhost `root`):** `/home/mentariku-laporan/htdocs/Pendaftaran_MIS/Frontend/dist`
+> - **Backend Path:** `/home/mentariku-laporan/htdocs/Pendaftaran_MIS/Backend`
+> - **Service Process Manager:** **PM2** dengan nama proses **`pendaftaran-backend`** (berjalan dengan Gunicorn pada **`http://127.0.0.1:8003`**).
 
-   # Disarankan PostgreSQL di production
-   DB_ENGINE=postgresql
-   DB_NAME=ppdb_mis_prod
-   DB_USER=ppdb_user
-   DB_PASSWORD=<password-kuat>
-   DB_HOST=127.0.0.1
-   DB_PORT=5432
-
-   # BRI SNAP Production (atau Sandbox saat UAT)
-   BRI_IS_PRODUCTION=True
-   BRI_CLIENT_ID=<client-id-production>
-   BRI_CLIENT_SECRET=<client-secret-production>
-   BRI_PARTNER_ID=<partner-id-production>
-   BRI_CHANNEL_ID=95221
-   BRI_MERCHANT_ID=<merchant-id-resmi>
-   BRI_TERMINAL_ID=<terminal-id-resmi>
-   BRI_BRIVA_INSTITUTION_CODE=<kode-institusi-briva>
-   BRI_BRIVA_NO=<prefix-briva>
-   BRI_PRIVATE_KEY_PATH=/etc/ssl/ppdb-bri/private_key.pem
-   BRI_BANK_PUBLIC_KEY_PATH=/etc/ssl/ppdb-bri/bri_bank_public_key.pem
-   BRI_WEBHOOK_VERIFY_SIGNATURE=True
-   BRI_WEBHOOK_VERIFY_TIMESTAMP=True
-   ```
-
-### Step 2 — Pull Kode, Migrasi DB, Audit Check, & Restart Gunicorn
+### Step 1 — Pull Kode Terbaru & Cek `.env` Backend
+Login SSH ke VPS sebagai **`mentariku-laporan`**, lalu jalankan:
 ```bash
-cd /path/to/Pendaftaran_MIS
+cd /home/mentariku-laporan/htdocs/Pendaftaran_MIS
 git pull origin main
+```
+Pastikan file `/home/mentariku-laporan/htdocs/Pendaftaran_MIS/Backend/.env` sudah terisi (terutama **`SECRET_KEY`** yang wajib ada saat `DEBUG=False`):
+```bash
+cd /home/mentariku-laporan/htdocs/Pendaftaran_MIS/Backend
+# Jika belum ada .env, salin dari contoh:
+# cp .env.example .env
 
-cd /path/to/Pendaftaran_MIS/Backend
+# Generate SECRET_KEY baru bila belum punya:
+./venv/bin/python -c "import secrets; print(secrets.token_urlsafe(50))"
+```
+Contoh isi `/home/mentariku-laporan/htdocs/Pendaftaran_MIS/Backend/.env` sesuai Vhost CloudPanel:
+```ini
+DJANGO_ENV=production
+DEBUG=False
+SECRET_KEY=<isi-string-acak-minimal-50-karakter>
+
+ALLOWED_HOSTS=pendaftaran.mentariku.org,127.0.0.1,localhost
+CORS_ORIGIN=https://pendaftaran.mentariku.org
+CSRF_ORIGIN=https://pendaftaran.mentariku.org
+
+# Database (PostgreSQL disarankan di production, atau sqlite3 jika masih memakai db.sqlite3)
+# DB_ENGINE=postgresql
+# DB_NAME=ppdb_mis_prod
+# DB_USER=ppdb_user
+# DB_PASSWORD=<password-kuat>
+# DB_HOST=127.0.0.1
+# DB_PORT=5432
+
+# BRI SNAP (Set BRI_IS_PRODUCTION=True & BRI_WEBHOOK_VERIFY_SIGNATURE=True saat Go-Live BRI)
+BRI_IS_PRODUCTION=False
+BRI_CLIENT_ID=<client-id-bri>
+BRI_CLIENT_SECRET=<client-secret-bri>
+BRI_PARTNER_ID=<partner-id-bri>
+BRI_CHANNEL_ID=95221
+BRI_MERCHANT_ID=<merchant-id-qris>
+BRI_TERMINAL_ID=<terminal-id-qris>
+BRI_BRIVA_INSTITUTION_CODE=<kode-institusi-briva-jika-pakai>
+BRI_BRIVA_NO=<prefix-briva-jika-pakai>
+BRI_PRIVATE_KEY_PATH=../private_key.pem
+BRI_BANK_PUBLIC_KEY_PATH=
+BRI_WEBHOOK_VERIFY_SIGNATURE=False
+BRI_WEBHOOK_VERIFY_TIMESTAMP=True
+```
+*(Tips keamanan RSA Key di VPS: atur izin file private key dengan `chmod 600` dan jangan pernah simpan di folder yang bisa diakses HTTP.)*
+
+### Step 2 — Install Dependencies, Migrate, Collectstatic, & Restart PM2 Backend
+> **Penting:** Di VPS selalu panggil `./venv/bin/python` secara eksplisit agar tidak memanggil Python global sistem, dan **cukup jalankan `migrate`** (tidak perlu `makemigrations` di VPS jika file migrasi sudah ikut di-pull dari GitHub).
+```bash
+cd /home/mentariku-laporan/htdocs/Pendaftaran_MIS/Backend
 source venv/bin/activate
 
 pip install -r requirements.txt
-python manage.py makemigrations ppdb payment
-python manage.py migrate
-python manage.py collectstatic --noinput
-python manage.py check --deploy
+./venv/bin/python manage.py migrate
+./venv/bin/python manage.py collectstatic --noinput
+./venv/bin/python manage.py check --deploy
 
-sudo systemctl restart gunicorn
-sudo systemctl status gunicorn --no-pager
+# Wajib pakai --update-env agar perubahan .env ikut terbaca Gunicorn
+pm2 restart pendaftaran-backend --update-env
+pm2 logs pendaftaran-backend --lines 30 --nostream
+```
+*(Catatan `check --deploy`: peringatan `mail.E001` berasal dari setting email default karena web ini tidak mengirim email via Django; `security.W008` aman karena HTTPS redirect sudah ditangani Nginx Vhost CloudPanel; `security.W021` bersifat opsional untuk HSTS preload list.)*
+
+*(Jika belum memiliki akun staff/superuser untuk login Panel Admin `/admin-portal` dan `/admin/`, buat dengan:)*
+```bash
+./venv/bin/python manage.py createsuperuser
 ```
 
-### Step 3 — Build Frontend Production & Reload Nginx
-Pastikan `Frontend/.env` berisi domain API HTTPS production (`VITE_API_BASE_URL=https://api-ppdb.mentariku.org/api`):
+### Step 3 — Build Frontend Production (React + Vite)
+Pastikan `/home/mentariku-laporan/htdocs/Pendaftaran_MIS/Frontend/.env` berisi:
+```ini
+VITE_API_BASE_URL=https://pendaftaran.mentariku.org/api
+```
+Lalu jalankan build agar folder `/home/mentariku-laporan/htdocs/Pendaftaran_MIS/Frontend/dist` ter-update:
 ```bash
-cd /path/to/Pendaftaran_MIS/Frontend
+cd /home/mentariku-laporan/htdocs/Pendaftaran_MIS/Frontend
 npm install
 npm run build
-
-sudo nginx -t && sudo systemctl reload nginx
 ```
-> **Penting untuk Nginx Production:** Pastikan blok Nginx yang melayani `/media/` menambahkan header `X-Content-Type-Options: nosniff;` dan tidak mengeksekusi script di folder `media/`.
+
+### Step 4 — Catatan Vhost CloudPanel (`pendaftaran.mentariku.org`) & Verifikasi
+- Pastikan di tab **Vhost** CloudPanel, URL Django Admin ditangani dengan baik:
+  - Akses Django Admin selalu menggunakan garis miring di akhir: `https://pendaftaran.mentariku.org/admin/` (karena rule proxy `location ~ ^/(api|admin)/` membutuhkan `/`, sedangkan `/admin` tanpa `/` akan jatuh ke SPA React dan tampil halaman putih).
+  - Untuk otomatis redirect `/admin` → `/admin/`, tambahkan blok ini di atas `location ~ ^/(api|admin)/` pada Vhost CloudPanel:
+    ```nginx
+    location = /admin {
+      return 301 /admin/;
+    }
+    ```
+  - Opsional tambahan untuk hardening `/media/` di Vhost: tambahkan `add_header X-Content-Type-Options nosniff;` di blok `location /media/`.
+- **Verifikasi Pasca Update:**
+  1. Hard Refresh browser (`Ctrl + Shift + R`) di `https://pendaftaran.mentariku.org`.
+  2. Buka `https://pendaftaran.mentariku.org/api/admin/pendaftar/` tanpa login → harus tertolak `401` (`"Data autentikasi tidak diberikan."`).
+  3. Login Admin Panitia PPDB melalui `https://pendaftaran.mentariku.org/login` (otomatis masuk ke `/admin-portal`), dan akses Django Admin di `https://pendaftaran.mentariku.org/admin/`.
 
 ---
 
