@@ -150,6 +150,10 @@ class BriPaymentAndSecurityTests(TestCase):
         self.tagihan.refresh_from_db()
         self.assertEqual(self.tagihan.status, "UNPAID")
 
+    @override_settings(
+        CORS_ALLOWED_ORIGINS=["http://localhost:5173"],
+        CORS_ALLOW_ALL_ORIGINS=False,
+    )
     def test_cors_preflight_allows_x_invoice_token_header(self):
         res = self.client.options(
             f"/api/payment/tagihan/{self.pendaftar.no_registrasi}/",
