@@ -3,6 +3,7 @@ import json
 import logging
 
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import generics, permissions, status
 from rest_framework.parsers import MultiPartParser, FormParser
@@ -170,17 +171,26 @@ class ApplyVoucherAPIView(APIView):
 
         action = str(request.data.get('action') or 'apply').strip().lower()
         if action == 'remove':
-            if tagihan.kode_voucher:
-                v_old = VoucherDiskon.objects.filter(kode=tagihan.kode_voucher).first()
-                if v_old and v_old.terpakai > 0:
-                    v_old.terpakai -= 1
-                    v_old.save(update_fields=['terpakai'])
-            tagihan.kode_voucher = ''
-            tagihan.potongan_voucher = 0
-            tagihan.total_tagihan = tagihan.biaya_pokok + tagihan.kode_unik
-            tagihan.qris_string = None
-            tagihan.save(update_fields=['kode_voucher', 'potongan_voucher', 'total_tagihan', 'qris_string', 'updated_at'])
-            generate_qris_dynamic(tagihan)
+            with transaction.atomic():
+                tagihan = TagihanPendaftaran.objects.select_for_update().get(pk=tagihan.pk)
+                if tagihan.status in ('PAID', 'LUNAS'):
+                    return Response({"error": "Tagihan sudah lunas, voucher tidak dapat diubah."}, status=status.HTTP_400_BAD_REQUEST)
+                if tagihan.kode_voucher:
+                    v_old = VoucherDiskon.objects.select_for_update().filter(kode=tagihan.kode_voucher).first()
+                    if v_old and v_old.terpakai > 0:
+                        v_old.terpakai -= 1
+                        v_old.save(update_fields=['terpakai'])
+                tagihan.kode_voucher = ''
+                tagihan.potongan_voucher = 0
+                tagihan.total_tagihan = tagihan.biaya_pokok + tagihan.kode_unik
+                tagihan.qris_string = None
+                tagihan.briva_no = ''
+                tagihan.save(update_fields=['kode_voucher', 'potongan_voucher', 'total_tagihan', 'qris_string', 'briva_no', 'updated_at'])
+
+            if tagihan.metode_pembayaran == 'BRIVA':
+                create_briva(tagihan)
+            else:
+                generate_qris_dynamic(tagihan)
             tagihan.refresh_from_db()
             return Response({"message": "Voucher dihapus.", "tagihan": TagihanSerializer(tagihan).data})
 
@@ -191,35 +201,44 @@ class ApplyVoucherAPIView(APIView):
         if tagihan.kode_voucher == kode:
             return Response({"message": "Voucher sudah diterapkan.", "tagihan": TagihanSerializer(tagihan).data})
 
-        voucher = VoucherDiskon.objects.filter(kode__iexact=kode, is_active=True).first()
-        if not voucher:
-            return Response({"error": "Kode voucher tidak ditemukan atau sudah nonaktif."}, status=status.HTTP_404_NOT_FOUND)
-
         today = timezone.localdate()
-        if voucher.berlaku_sampai and voucher.berlaku_sampai < today:
-            return Response({"error": "Kode voucher sudah melewati masa berlaku."}, status=status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            tagihan = TagihanPendaftaran.objects.select_for_update().get(pk=tagihan.pk)
+            if tagihan.status in ('PAID', 'LUNAS'):
+                return Response({"error": "Tagihan sudah lunas, voucher tidak dapat diubah."}, status=status.HTTP_400_BAD_REQUEST)
 
-        if voucher.kuota > 0 and voucher.terpakai >= voucher.kuota:
-            return Response({"error": "Kuota penggunaan voucher sudah habis."}, status=status.HTTP_400_BAD_REQUEST)
+            voucher = VoucherDiskon.objects.select_for_update().filter(kode__iexact=kode, is_active=True).first()
+            if not voucher:
+                return Response({"error": "Kode voucher tidak ditemukan atau sudah nonaktif."}, status=status.HTTP_404_NOT_FOUND)
 
-        if tagihan.kode_voucher:
-            v_old = VoucherDiskon.objects.filter(kode=tagihan.kode_voucher).first()
-            if v_old and v_old.terpakai > 0:
-                v_old.terpakai -= 1
-                v_old.save(update_fields=['terpakai'])
+            if voucher.berlaku_sampai and voucher.berlaku_sampai < today:
+                return Response({"error": "Kode voucher sudah melewati masa berlaku."}, status=status.HTTP_400_BAD_REQUEST)
 
-        potongan = min(voucher.nominal_diskon, tagihan.biaya_pokok)
-        tagihan.kode_voucher = voucher.kode
-        tagihan.potongan_voucher = potongan
-        tagihan.total_tagihan = max(1000, (tagihan.biaya_pokok - potongan) + tagihan.kode_unik)
-        tagihan.qris_string = None
-        tagihan.save(update_fields=['kode_voucher', 'potongan_voucher', 'total_tagihan', 'qris_string', 'updated_at'])
+            if voucher.kuota > 0 and voucher.terpakai >= voucher.kuota:
+                return Response({"error": "Kuota penggunaan voucher sudah habis."}, status=status.HTTP_400_BAD_REQUEST)
 
-        voucher.terpakai += 1
-        voucher.save(update_fields=['terpakai'])
+            if tagihan.kode_voucher:
+                v_old = VoucherDiskon.objects.select_for_update().filter(kode=tagihan.kode_voucher).first()
+                if v_old and v_old.terpakai > 0:
+                    v_old.terpakai -= 1
+                    v_old.save(update_fields=['terpakai'])
 
-        # Generate ulang QRIS agar nominal pada QRIS sinkron dengan potongan voucher
-        generate_qris_dynamic(tagihan)
+            potongan = min(voucher.nominal_diskon, tagihan.biaya_pokok)
+            tagihan.kode_voucher = voucher.kode
+            tagihan.potongan_voucher = potongan
+            tagihan.total_tagihan = max(1000, (tagihan.biaya_pokok - potongan) + tagihan.kode_unik)
+            tagihan.qris_string = None
+            tagihan.briva_no = ''
+            tagihan.save(update_fields=['kode_voucher', 'potongan_voucher', 'total_tagihan', 'qris_string', 'briva_no', 'updated_at'])
+
+            voucher.terpakai += 1
+            voucher.save(update_fields=['terpakai'])
+
+        # Generate ulang kode pembayaran aktif agar nominal di BRI sinkron dengan potongan voucher
+        if tagihan.metode_pembayaran == 'BRIVA':
+            create_briva(tagihan)
+        else:
+            generate_qris_dynamic(tagihan)
         tagihan.refresh_from_db()
         return Response({
             "message": f"Voucher {voucher.kode} berhasil diterapkan (-Rp {potongan:,}).",
@@ -364,6 +383,17 @@ class BriBrivaCallbackAPIView(APIView):
                 req_payload=data, is_success=False, error_msg="Bill Not Found",
             )
             return Response({"responseCode": "4042512", "responseMessage": "Bill Not Found"}, status=status.HTTP_404_NOT_FOUND)
+
+        flag_status = str(data.get('paymentFlagStatus') or data.get('trxStatus') or '').strip().upper()
+        if flag_status and flag_status not in ('00', 'SUCCESS', 'PAID', 'Y'):
+            _log_bri_tx(
+                tagihan, "BRI_SNAP_BRIVA", "BRIVA_CALLBACK",
+                partner_ref=trx_id or tagihan.partner_reference_no,
+                http_status=200, response_code="2002500",
+                req_payload=data, is_success=False,
+                error_msg=f"Status pembayaran BRIVA non-sukses: {flag_status}",
+            )
+            return Response({"responseCode": "2002500", "responseMessage": "Successful"}, status=status.HTTP_200_OK)
 
         _, paid_ok = mark_tagihan_paid(tagihan.id, metode='BRIVA', bri_ref=trx_id, paid_amount=paid_val)
         _log_bri_tx(

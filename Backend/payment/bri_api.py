@@ -31,7 +31,14 @@ def _read_pem_from_path(raw_path):
         return ''
     p = Path(raw_path.strip())
     if not p.is_absolute():
-        p = Path(settings.BASE_DIR) / p
+        candidate_base = Path(settings.BASE_DIR) / p
+        if candidate_base.exists() and candidate_base.is_file():
+            return candidate_base.read_text(encoding='utf-8').strip()
+        # Fallback aman antara Backend/ dan parent root bila lokasi file .pem berbeda di lokal vs VPS
+        for alt in (Path(settings.BASE_DIR) / p.name, Path(settings.BASE_DIR).parent / p.name):
+            if alt.exists() and alt.is_file():
+                return alt.read_text(encoding='utf-8').strip()
+        return ''
     if p.exists() and p.is_file():
         return p.read_text(encoding='utf-8').strip()
     return ''
@@ -101,13 +108,20 @@ def get_snap_timestamp(dt=None):
     return now_wib.strftime('%Y-%m-%dT%H:%M:%S+07:00')
 
 
-def generate_external_id():
+def generate_external_id(max_length=36):
     """
-    SNAP BI mensyaratkan X-EXTERNAL-ID unik per hari dan bersifat numerik (maks 36 digit).
+    SNAP BI mensyaratkan X-EXTERNAL-ID unik per hari dan bersifat numerik.
+    - QRIS MPM mengizinkan maks 36 digit.
+    - BRIVA WS SNAP BI membatasi maks 9 digit (`max_length=9`).
     """
-    ts_part = datetime.now(WIB_TZ).strftime('%Y%m%d%H%M%S')
+    now_wib = datetime.now(WIB_TZ)
+    if max_length <= 9:
+        seconds_today = now_wib.hour * 3600 + now_wib.minute * 60 + now_wib.second
+        rand_part = f"{secrets.randbelow(10000):04d}"
+        return f"{seconds_today:05d}{rand_part}"[:max_length]
+    ts_part = now_wib.strftime('%Y%m%d%H%M%S')
     rand_part = f"{secrets.randbelow(10**8):08d}"
-    return f"{ts_part}{rand_part}"
+    return f"{ts_part}{rand_part}"[:max_length]
 
 
 def generate_partner_reference_no(tagihan, prefix="MIS"):
@@ -263,6 +277,26 @@ def _build_snap_service_headers(cfg, token, method, endpoint_path, body_str, ext
     }
 
 
+def _post_snap_service(cfg, token, endpoint_path, payload_dict, max_external_id_len=36):
+    """
+    Helper tunggal untuk mengirim request layanan BRI SNAP (HMAC-SHA512),
+    dengan retry otomatis 1x bila access token B2B ditolak (HTTP 401).
+    """
+    url = f"{cfg['base_url']}{endpoint_path}"
+    payload_str = json.dumps(payload_dict, separators=(',', ':'))
+    external_id = generate_external_id(max_length=max_external_id_len)
+    headers = _build_snap_service_headers(cfg, token, "POST", endpoint_path, payload_str, external_id)
+    response = requests.post(url, headers=headers, data=payload_str, timeout=15)
+    if response.status_code == 401:
+        refreshed = get_b2b_snap_token(force_refresh=True)
+        if refreshed:
+            external_id = generate_external_id(max_length=max_external_id_len)
+            headers = _build_snap_service_headers(cfg, refreshed, "POST", endpoint_path, payload_str, external_id)
+            response = requests.post(url, headers=headers, data=payload_str, timeout=15)
+    data = response.json() if response.content else {}
+    return response, data, external_id
+
+
 def generate_qris_dynamic(tagihan):
     """
     Membuat QRIS MPM Dinamis resmi melalui BRI SNAP (`/snap/v1.1/qr/qr-mpm-generate`).
@@ -277,10 +311,8 @@ def generate_qris_dynamic(tagihan):
         return {"success": False, "message": "Gagal mendapatkan Access Token B2B BRI."}
 
     endpoint_path = "/snap/v1.1/qr/qr-mpm-generate"
-    url = f"{cfg['base_url']}{endpoint_path}"
-
     partner_ref = generate_partner_reference_no(tagihan, prefix="QRIS")
-    external_id = generate_external_id()
+    external_id = ""
     expires_wib = datetime.now(WIB_TZ) + timedelta(hours=24)
 
     payload_dict = {
@@ -293,12 +325,9 @@ def generate_qris_dynamic(tagihan):
         "terminalId": cfg['terminal_id'],
         "validityPeriod": get_snap_timestamp(expires_wib),
     }
-    payload_str = json.dumps(payload_dict, separators=(',', ':'))
-    headers = _build_snap_service_headers(cfg, token, "POST", endpoint_path, payload_str, external_id)
 
     try:
-        response = requests.post(url, headers=headers, data=payload_str, timeout=15)
-        data = response.json() if response.content else {}
+        response, data, external_id = _post_snap_service(cfg, token, endpoint_path, payload_dict, max_external_id_len=36)
         resp_code = str(data.get('responseCode') or '')
 
         if response.status_code == 200 and resp_code.startswith('200') and data.get('qrContent'):
@@ -330,7 +359,10 @@ def generate_qris_dynamic(tagihan):
             tagihan, "BRI_SNAP_QRIS", "QRIS_GENERATE",
             external_id=external_id, partner_ref=partner_ref,
             http_status=response.status_code, response_code=resp_code,
-            req_payload=payload_dict,
+            req_payload={
+                **payload_dict,
+                "_headers": {"X-PARTNER-ID": cfg['partner_id'], "CHANNEL-ID": cfg['channel_id'], "X-EXTERNAL-ID": external_id},
+            },
             res_payload=data if isinstance(data, dict) else {"raw": response.text[:300]},
             is_success=False, error_msg=err_msg,
         )
@@ -405,8 +437,7 @@ def query_qris_status(tagihan):
         return {"paid": False, "message": "Gagal terhubung ke server otentikasi BRI SNAP."}
 
     endpoint_path = "/snap/v1.0/qr/qr-mpm-query"
-    url = f"{cfg['base_url']}{endpoint_path}"
-    external_id = generate_external_id()
+    external_id = ""
 
     payload_dict = {
         "originalPartnerReferenceNo": tagihan.partner_reference_no,
@@ -414,12 +445,9 @@ def query_qris_status(tagihan):
         "merchantId": cfg['merchant_id'],
         "serviceCode": "47",
     }
-    payload_str = json.dumps(payload_dict, separators=(',', ':'))
-    headers = _build_snap_service_headers(cfg, token, "POST", endpoint_path, payload_str, external_id)
 
     try:
-        response = requests.post(url, headers=headers, data=payload_str, timeout=15)
-        data = response.json() if response.content else {}
+        response, data, external_id = _post_snap_service(cfg, token, endpoint_path, payload_dict, max_external_id_len=36)
         resp_code = str(data.get('responseCode') or '')
         tx_status = str(data.get('latestTransactionStatus') or '').strip()
         status_desc = str(data.get('transactionStatusDesc') or '').lower()
@@ -486,8 +514,7 @@ def create_briva(tagihan):
         return {"success": False, "message": "Gagal mendapatkan Access Token B2B BRI."}
 
     endpoint_path = "/snap/v1.0/transfer-va/create-va"
-    url = f"{cfg['base_url']}{endpoint_path}"
-    external_id = generate_external_id()
+    external_id = ""
     partner_service_id = cfg['briva_institution_code'].rjust(8, ' ')
     numeric_reg = "".join(filter(str.isdigit, tagihan.pendaftar.no_registrasi))[-12:].rjust(12, '0')
     customer_no = numeric_reg
@@ -510,12 +537,9 @@ def create_briva(tagihan):
             "description": f"PPDB MIS {tagihan.pendaftar.no_registrasi}"
         },
     }
-    payload_str = json.dumps(payload_dict, separators=(',', ':'))
-    headers = _build_snap_service_headers(cfg, token, "POST", endpoint_path, payload_str, external_id)
 
     try:
-        response = requests.post(url, headers=headers, data=payload_str, timeout=15)
-        data = response.json() if response.content else {}
+        response, data, external_id = _post_snap_service(cfg, token, endpoint_path, payload_dict, max_external_id_len=9)
         resp_code = str(data.get('responseCode') or '')
 
         if response.status_code == 200 and resp_code.startswith('200'):
@@ -541,7 +565,10 @@ def create_briva(tagihan):
             tagihan, "BRI_SNAP_BRIVA", "BRIVA_CREATE",
             external_id=external_id, partner_ref=trx_id,
             http_status=response.status_code, response_code=resp_code,
-            req_payload=payload_dict,
+            req_payload={
+                **payload_dict,
+                "_headers": {"X-PARTNER-ID": cfg['partner_id'], "CHANNEL-ID": cfg['channel_id'], "X-EXTERNAL-ID": external_id},
+            },
             res_payload=data if isinstance(data, dict) else {"raw": response.text[:300]},
             is_success=False, error_msg=err_msg,
         )
@@ -571,23 +598,26 @@ def inquiry_briva_status(tagihan):
         return {"paid": False, "message": "Gagal terhubung ke server otentikasi BRI SNAP."}
 
     endpoint_path = "/snap/v1.0/transfer-va/inquiry-va"
-    url = f"{cfg['base_url']}{endpoint_path}"
-    external_id = generate_external_id()
-    partner_service_id = cfg['briva_institution_code'].rjust(8, ' ')
+    external_id = ""
+    inst_clean = cfg['briva_institution_code'].strip()
+    partner_service_id = inst_clean.rjust(8, ' ')
     numeric_reg = "".join(filter(str.isdigit, tagihan.pendaftar.no_registrasi))[-12:].rjust(12, '0')
+    stored_va = str(tagihan.briva_no or '').strip()
+    if inst_clean and stored_va.startswith(inst_clean):
+        customer_no = stored_va[len(inst_clean):] or numeric_reg
+    else:
+        customer_no = numeric_reg
+    va_snap = f"{partner_service_id}{customer_no}"
 
     payload_dict = {
         "partnerServiceId": partner_service_id,
-        "customerNo": numeric_reg,
-        "virtualAccountNo": tagihan.briva_no,
+        "customerNo": customer_no,
+        "virtualAccountNo": va_snap,
         "inquiryRequestId": generate_partner_reference_no(tagihan, prefix="INQ"),
     }
-    payload_str = json.dumps(payload_dict, separators=(',', ':'))
-    headers = _build_snap_service_headers(cfg, token, "POST", endpoint_path, payload_str, external_id)
 
     try:
-        response = requests.post(url, headers=headers, data=payload_str, timeout=15)
-        data = response.json() if response.content else {}
+        response, data, external_id = _post_snap_service(cfg, token, endpoint_path, payload_dict, max_external_id_len=9)
         resp_code = str(data.get('responseCode') or '')
         va_data = data.get('virtualAccountData') or {}
         paid_status = str(va_data.get('paidStatus') or data.get('paymentFlagStatus') or '').upper()

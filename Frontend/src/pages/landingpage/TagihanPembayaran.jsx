@@ -97,6 +97,16 @@ export default function TagihanPembayaran() {
         );
       } else if (st === 404) {
         setAccessDeniedMsg(`Tagihan untuk nomor registrasi ${candidateId} tidak ditemukan.`);
+      } else {
+        setTagihanApi((prev) => {
+          if (!prev) {
+            setAccessDeniedMsg(
+              err.response?.data?.error ||
+                'Gagal memuat data tagihan dari server backend. Periksa koneksi API atau konfigurasi CORS server.'
+            );
+          }
+          return prev;
+        });
       }
     } finally {
       setLoadingInitial(false);
