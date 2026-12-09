@@ -649,6 +649,15 @@ export default function TagihanPembayaran() {
                         <p className="text-xs text-slate-600">
                           Transfer tepat sebesar <strong>{formatRupiah(totalTagihan)}</strong> melalui BRImo (Menu BRIVA) atau ATM BRI.
                         </p>
+                        <button
+                          type="button"
+                          disabled={isGeneratingPay}
+                          onClick={() => handleRegeneratePayment('BRIVA')}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer disabled:opacity-50"
+                        >
+                          <FaSyncAlt className={isGeneratingPay ? 'animate-spin' : ''} />
+                          <span>Buat Ulang Nomor BRIVA</span>
+                        </button>
                       </div>
                     ) : (
                       <div className="text-center space-y-3 p-4 bg-slate-50 rounded-xl border border-slate-200">

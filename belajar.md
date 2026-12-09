@@ -23,29 +23,32 @@ Jika pihak BRI atau stakeholder bertanya *"Aplikasi ini dibangun pakai teknologi
 
 ## 1B. Kondisi Real Server Production & Status Integrasi BRI Saat Ini
 
-Bagian ini mencatat kondisi **nyata saat ini** di server production Anda agar Anda selalu sinkron saat presentasi maupun saat menerima kredensial dari pihak BRI:
+Bagian ini mencatat kondisi **nyata saat ini (Update 3 Des 2026)** di server production dan lokal Anda agar selalu sinkron saat presentasi/Zoom maupun saat menerima kredensial Go-Live dari pihak BRI:
 
 * **URL Production Aktif:** `https://pendaftaran.mentariku.org` (IP Public VPS: `31.97.111.124`)
-* **User SSH & Direktori Aktif VPS:** user `mentariku-laporan`, path `/home/mentariku-laporan/htdocs/Pendaftaran_MIS` (proses PM2: `pendaftaran-backend` di `127.0.0.1:8003`)
-* **File Konfigurasi Real:** **`Backend/.env`** (sedangkan `Backend/.env.example` hanya template contoh; `Backend/.env` tidak ikut ter-push ke GitHub karena diblokir `.gitignore`)
-* **Pasangan Kunci RSA 2048-bit (`generate_rsa.py`):** Sudah dibuat di server pada `/home/mentariku-laporan/htdocs/Pendaftaran_MIS/private_key.pem` (`chmod 600`) dan `public_key.pem`, dan cocok dengan setting `.env`:
-  * `BRI_PRIVATE_KEY_PATH=../private_key.pem`
-  * `BRI_PUBLIC_KEY_PATH=../public_key.pem`
-* **Status Kredensial BRI di `Backend/.env` Saat Ini:**
-  * `BRI_IS_PRODUCTION=False`, `BRI_WEBHOOK_VERIFY_SIGNATURE=False`, `BRI_WEBHOOK_VERIFY_TIMESTAMP=True`, `BRI_CHANNEL_ID=95221`.
-  * Kolom `BRI_CLIENT_ID`, `BRI_CLIENT_SECRET`, `BRI_PARTNER_ID`, `BRI_MERCHANT_ID`, `BRI_TERMINAL_ID`, `BRI_BRIVA_INSTITUTION_CODE`, `BRI_BRIVA_NO`, dan `BRI_BANK_PUBLIC_KEY_PATH` **masih dikosongkan** menunggu kredensial resmi dari pihak BRI (Sandbox UAT / Production).
-* **Perilaku Halaman Tagihan Saat Ini (Hasil Uji Daftar Live `MIS-2026-652462`):**
-  * Pendaftaran, upload berkas valid, pembuatan nomor registrasi acak, kode unik, dan token invoice `?token=...` sudah berjalan penuh.
-  * Karena kredensial BRI belum diisi di `.env`, halaman tagihan sengaja **fail-safe** (tidak membuat QRIS/lunas palsu): tampil badge **`BRI Sandbox Environment`**, tab BRIVA menampilkan *"Konfigurasi BRIVA (BRI_BRIVA_INSTITUTION_CODE / BRI_BRIVA_NO) belum diaktifkan dari pihak BRI"*, dan cek status QRIS menampilkan *"Belum ada referensi transaksi QRIS BRI pada tagihan ini"*.
+* **User SSH & Direktori Aktif VPS:** user `mentariku-laporan`, path `/home/mentariku-laporan/htdocs/Pendaftaran_MIS` (proses PM2: `pendaftaran-backend` di `127.0.0.1:8003`, Nginx melayani `Frontend/dist`)
+* **File Konfigurasi Real:** **`Backend/.env`** (terlindung `.gitignore`, tidak pernah di-push ke GitHub; `Backend/.env.example` hanya template)
+* **Pasangan Kunci RSA 2048-bit (`generate_rsa.py`):**
+  * Sudah dibuat ulang langsung di VPS pada `/home/mentariku-laporan/htdocs/Pendaftaran_MIS/private_key.pem` (`chmod 600`) & `public_key.pem` (`../private_key.pem` di `.env` VPS).
+  * `public_key.pem` dari VPS tersebut **sudah di-upload dan aktif (`Snap Key already updated`) di Portal BRIAPI** (`Pengaturan Kunci SNAP` untuk App Sandbox `Pendaftaran Mentari`).
+  * *Catatan Lokal vs VPS:* Karena Portal Sandbox BRI menyimpan 1 Public Key per App, saat ini keypair aktif adalah milik **VPS Production**. Jika suatu saat ingin tes `TOKEN_B2B` dari laptop Lokal lagi, salin `private_key.pem` & `public_key.pem` dari VPS ke Lokal.
+* **Status Pengujian Backend & Web Production:**
+  * `./venv/bin/python manage.py test ppdb payment` di VPS: **9/9 unit tests LULUS (`OK`)**.
+  * Keamanan API live terverifikasi: `/api/admin/pendaftar/` tanpa login ditolak (`401`), callback via GET ditolak (`405`), dan `CORS_ALLOW_HEADERS` sudah mengizinkan header `x-invoice-token` sehingga halaman tagihan menampilkan rincian biaya + kode unik dengan benar (tidak `Rp 0`).
+* **Status Komunikasi Live ke BRI SNAP Sandbox Saat Ini (`PaymentTransactionLog`):**
+  * **Tahap 1 — OAuth2 Access Token B2B (`POST /snap/v1.0/access-token/b2b`):** **SUKSES `HTTP 200 / 2007300`** dari server VPS Production (`https://pendaftaran.mentariku.org`) ke Sandbox BRI (`https://sandbox.partner.api.bri.co.id`).
+  * **Tahap 2A — QRIS Generate (`POST /snap/v1.1/qr/qr-mpm-generate`):** Sudah lolos token (`2007300`) dan format `X-PARTNER-ID` numerik (`4004701` teratasi), namun masih mendapat **`HTTP 401 / 4014700: Unauthorized. Client`** karena nilai contoh docs (`merchantId`/`X-PARTNER-ID: 00007100010926`) belum di-mapping/whitelist oleh tim BRIAPI ke `Client ID` App `Pendaftaran Mentari`.
+  * **Tahap 2B — BRIVA Create VA (`POST /snap/v1.0/transfer-va/create-va`):** Mendapat **`HTTP 401 / 4012701: Invalid Token (B2B)`** dan menu Dev Studio menampilkan form whitelist khusus `BRIVA` — menandakan layanan BRIVA Sandbox perlu aktivasi/whitelist langsung dari tim BRIAPI saat onboarding/Zoom.
+* **Konfigurasi `.env` BRI di VPS Saat Ini:** `BRI_IS_PRODUCTION=False`, `BRI_WEBHOOK_VERIFY_SIGNATURE=False`, `BRI_WEBHOOK_VERIFY_TIMESTAMP=True`, `BRI_CHANNEL_ID=95221`, serta kredensial App Sandbox `Pendaftaran Mentari` tersimpan aman di `Backend/.env` VPS (jangan pernah menulis nilai secret/private key ke file Markdown atau Git!).
 
-### Sumber Mendapatkan Nilai Kredensial `.env` yang Masih Kosong
-| Variabel di `Backend/.env` | Cara / Sumber Mendapatkannya |
+### Sumber Mendapatkan Nilai Kredensial Resmi dari Pihak BRI
+| Variabel di `Backend/.env` | Sumber & Status Saat Ini |
 | :--- | :--- |
-| `BRI_PRIVATE_KEY_PATH` & `BRI_PUBLIC_KEY_PATH` | **Sudah dibuat sendiri** via `./Backend/venv/bin/python generate_rsa.py` di root `Pendaftaran_MIS/`. Yang dikirim ke BRI hanya **`public_key.pem`**. |
-| `BRI_CLIENT_ID`, `BRI_CLIENT_SECRET`, `BRI_PARTNER_ID` | **Sandbox:** dari App di **BRI Developer Portal** (`developer.bri.co.id`). **Production:** dari tim **API Partnership BRI** setelah PKS & UAT lolos. (`PARTNER_ID` umumnya sama dengan `CLIENT_ID`.) |
-| `BRI_CHANNEL_ID` | Default `95221`; konfirmasi angka resmi ke tim teknis BRI saat rapat Zoom. |
-| `BRI_MERCHANT_ID` & `BRI_TERMINAL_ID` | **Sandbox:** dari portal Sandbox BRI / tim UAT BRI. **Production:** dari **Kantor Cabang / Tim Merchant Acquisition QRIS BRI** atas nama Yayasan/Sekolah. |
-| `BRI_BRIVA_INSTITUTION_CODE` & `BRI_BRIVA_NO` | Dari **Relationship Manager (RM) / Kantor Cabang BRI** setelah layanan **BRIVA** institusi diaktifkan (boleh kosong jika hanya memakai QRIS). |
+| `BRI_PRIVATE_KEY_PATH` & `BRI_PUBLIC_KEY_PATH` | **Sudah aktif** di VPS (`/home/mentariku-laporan/htdocs/Pendaftaran_MIS/`) & terdaftar di Portal BRIAPI (`approved`). *(Buat keypair baru lagi khusus Production saat Go-Live nanti.)* |
+| `BRI_CLIENT_ID`, `BRI_CLIENT_SECRET` | **Sandbox:** sudah terisi dari App `Pendaftaran Mentari` (`developers.bri.co.id`). **Production:** diterbitkan tim **API Partnership BRI** setelah PKS & UAT lolos. |
+| `BRI_PARTNER_ID` & `BRI_CHANNEL_ID` | **Wajib dikonfirmasi saat Zoom BRI** untuk nilai resmi App Anda (format numerik / kode partner ter-mapping di Sandbox & Production). |
+| `BRI_MERCHANT_ID` & `BRI_TERMINAL_ID` | **Sandbox:** minta ID yang di-whitelist ke App Anda dari tim BRI saat Zoom. **Production:** dari **Kantor Cabang / Merchant Acquisition QRIS BRI** atas nama Yayasan/Sekolah. |
+| `BRI_BRIVA_INSTITUTION_CODE` & `BRI_BRIVA_NO` | Dari **RM / Kantor Cabang / tim BRIAPI** setelah produk **BRIVA WS SNAP** di-whitelist untuk App Anda. |
 | `BRI_BANK_PUBLIC_KEY_PATH` | Minta **Public Key resmi milik server BRI** saat Zoom/UAT, simpan sebagai `../bri_public_key.pem`, lalu aktifkan `BRI_WEBHOOK_VERIFY_SIGNATURE=True`. |
 
 ---
@@ -148,12 +151,20 @@ Pelajari daftar poin di Bagian 3 di bawah agar Anda bisa menjawab pertanyaan aud
    * **Anti-Replay Attack:** Memvalidasi `X-TIMESTAMP` dengan toleransi selisih waktu maksimal 15 menit (`900` detik) jika `BRI_WEBHOOK_VERIFY_TIMESTAMP=True`.
    * **Signature Verification:** Mendukung verifikasi **Asymmetric RSA-SHA256** (`BRI_BANK_PUBLIC_KEY_PATH` / `bri_public_key`) dan **Symmetric HMAC-SHA512** (`client_secret`), aktif saat `BRI_WEBHOOK_VERIFY_SIGNATURE=True`.
 
-### C. Catatan Penting Audit: Yang Harus Diselesaikan Sebelum Go-Live BRI Production
-* **`BRI_WEBHOOK_VERIFY_SIGNATURE` wajib diubah ke `True`** setelah mendapat **Public Key BRI** (atau konfirmasi format signature webhook saat sesi UAT BRI), lalu isi `BRI_BANK_PUBLIC_KEY_PATH`. Jika dibiarkan `False`, siapa saja yang mengetahui URL webhook dapat mengirim payload palsu.
-* **Cek kecocokan format `stringToSign` callback & field status BRIVA (`BriBrivaCallbackAPIView`):**
-  * Di `BriBrivaCallbackAPIView`, perlu ditambahkan pengecekan status transaksi (`paymentFlagStatus` sukses) seperti pada `BriQrisCallbackAPIView`, dan format `virtualAccountNo` pada payload response perlu disesuaikan dengan spesifikasi SNAP BRIVA BRI saat UAT.
-* **Kredensial contoh di `postman_helper.py` & `postman_helper_qris.py`:** Pastikan kedua file helper lokal ini tidak berisi secret production dan sebaiknya dipindahkan ke `.env` atau dihapus sebelum repo diaudit eksternal.
-* **Kuota Voucher & Cache Multi-Worker:** Di production dengan trafik tinggi, disarankan memakai PostgreSQL dan Redis Cache + menambahkan `select_for_update()` saat mengurangi kuota `VoucherDiskon`.
+### C. Status Audit Kode & Checklist Menuju Go-Live Production
+
+**Sudah Diselesaikan di Kode Saat Ini ✅:**
+* **`CORS_ALLOW_HEADERS` (`settings.py`):** Header `x-invoice-token` sudah diizinkan pada preflight CORS.
+* **Helper Retry & Log Header (`bri_api.py`):** `_post_snap_service()` otomatis refresh token B2B 1x saat `401`, panjang `X-EXTERNAL-ID` BRIVA dibatasi 9 digit sesuai SNAP BRIVA, `inquiry_briva_status()` memakai padding 8 karakter `partnerServiceId`, dan header request tercatat pada log error.
+* **Validasi Status Callback BRIVA (`views.py`):** `BriBrivaCallbackAPIView` sudah memvalidasi `paymentFlagStatus` / `trxStatus` sebelum melunaskan tagihan.
+* **Atomic Lock Kuota Voucher (`views.py`):** `ApplyVoucherAPIView` sudah dibungkus `transaction.atomic()` + `select_for_update()` untuk `TagihanPendaftaran` dan `VoucherDiskon`, lalu otomatis memperbarui QRIS/BRIVA aktif.
+* **Pembersihan Kredensial Helper:** `postman_helper.py` & `postman_helper_qris.py` sudah diubah membaca `.env`, tidak lagi menyimpan secret hardcoded.
+
+**Masih Wajib Dilengkapi Saat / Setelah Zoom UAT Menuju Production ⏳:**
+* **Whitelist & Kredensial Resmi Sandbox/Production dari BRI:** Minta tim BRI mem-binding `X-PARTNER-ID`, `merchantId`, `terminalId`, `CHANNEL-ID`, dan `Institution Code BRIVA` ke App Anda agar status QRIS (`4014700`) & BRIVA (`4012701`) menjadi `200`.
+* **Aktifkan `BRI_WEBHOOK_VERIFY_SIGNATURE=True`:** Setelah mendapat **Public Key resmi BRI** saat UAT/Production, simpan filenya ke `BRI_BANK_PUBLIC_KEY_PATH` dan ubah ke `True` agar webhook palsu ditolak.
+* **Konfirmasi Payload `stringToSign` & `virtualAccountData` Callback:** Sesuaikan jika dokumen UAT BRI punya format khusus pada callback webhook production.
+* **Skala Traffic Tinggi (Opsional saat Puncak PPDB):** Pertimbangkan migrasi dari `db.sqlite3` ke **PostgreSQL** (+ Redis Cache bila memakai multi-worker Gunicorn).
 
 ---
 
@@ -248,106 +259,127 @@ Berikut pertanyaan yang **paling sering muncul** saat presentasi / asesmen tekni
 
 ## 7. Panduan Presentasi Langkah demi Langkah ke Pihak BRI
 
-Susun presentasi berdurasi **15–20 menit** dengan urutan yang rapi, fokus pada **bisnis + keamanan + kesiapan teknis SNAP BI**:
+Susun presentasi berdurasi **15–20 menit** dengan urutan yang rapi, fokus pada **bisnis + demo website HTTPS + kesiapan teknis SNAP BI + permintaan whitelist**:
 
 ### Tahap 1 — Pembukaan & Tujuan Bisnis (2–3 Menit)
-* Perkenalkan profil lembaga (**Yayasan Mentari Kayaarta / Mentari Islamic School Klaten**, unit TPA–KB–TK–SD–SMP–SMA).
-* Jelaskan kebutuhan nyata: mempermudah wali murid membayar biaya formulir PPDB secara otomatis **24 jam** via **QRIS Dinamis** (semua bank & e-wallet) dan **BRIVA** tanpa admin cek mutasi manual satu per satu.
+* Perkenalkan profil lembaga (**PKBM Mentari Kayaarta / Mentari Islamic School Klaten**, unit TPA–KB–TK–SD–SMP–SMA).
+* Jelaskan kebutuhan nyata: mempermudah wali murid membayar biaya formulir PPDB secara otomatis **24 jam** via **QRIS Dinamis** (semua bank & e-wallet) dan **BRIVA** tanpa panitia cek mutasi manual satu per satu.
 
 ### Tahap 2 — Demo Alur Live di Website `https://pendaftaran.mentariku.org` (5–7 Menit)
-1. **Halaman Utama & Detail Unit (`/`, `/unit/sd`, `/unit/smp`)**: tunjukkan informasi biaya gelombang yang terkelola dinamis.
-2. **Simulasi Pendaftaran (`/daftar/smp` atau `/daftar/sd`)**: isi data contoh → upload contoh berkas JPG/PDF (sebutkan sekilas bahwa server memvalidasi *magic bytes* & batas ukuran 2 MB) → klik **Daftar Sekarang** → tampil Nomor Registrasi acak `MIS-2026-XXXXXX`.
-3. **Halaman Invoice Pembayaran (`/tagihan/MIS-2026-XXXXXX?token=...`)**:
-   * Tunjukkan URL memakai proteksi token invoice UUID (kalau token dihapus di tab incognito, otomatis muncul halaman **Akses Invoice Terlindungi / 403**).
-   * Tunjukkan rincian biaya pokok + kode unik + fitur **Voucher Diskon** yang otomatis memperbarui nominal di sisi server.
-   * Tunjukkan switcher **QRIS Dinamis** dan tab **Virtual Account (BRIVA)**:
-     * *Jika sebelum Zoom Anda sudah mengisi kredensial Sandbox BRI:* langsung tampilkan QRCode QRIS Sandbox ter-generate & tes tombol **Cek Status Pembayaran**.
-     * *Jika saat Zoom kredensial Sandbox/Production belum diisi:* jelaskan bahwa munculnya pesan *"Konfigurasi BRIVA belum diaktifkan dari pihak BRI"* adalah pengaman *fail-safe* — backend menolak membuat QR/VA palsu sebelum kredensial resmi BRI dimasukkan ke `Backend/.env`.
+1. **Halaman Utama & Detail Unit (`/`, `/unit/sd`, `/unit/kb`)**: tunjukkan informasi unit dan biaya formulir per gelombang.
+2. **Simulasi Pendaftaran (`/daftar/kb` atau `/daftar/sd`)**: tunjukkan formulir & validasi upload dokumen (ukuran maks 2 MB & pengecekan *magic bytes*), lalu hasil pembuatan Nomor Registrasi acak `MIS-2026-XXXXXX`.
+3. **Halaman Invoice Pembayaran (`/tagihan/MIS-2026-652462?token=...`)**:
+   * Tunjukkan URL memakai proteksi `access_token` UUID (kalau parameter `?token=` dihapus di tab incognito, otomatis ditolak `403`).
+   * Tunjukkan rincian **Biaya Formulir + Kode Unik** dan fitur **Kode Voucher** yang memvalidasi & menghitung ulang tagihan di sisi server.
+   * Tunjukkan switcher **QRIS Dinamis** dan **Virtual Account (BRIVA)**: jelaskan bahwa saat klik tombol **Generate QRIS / Buat Nomor BRIVA**, backend VPS langsung memanggil BRI Sandbox (`/snap/v1.0/access-token/b2b` sudah sukses `2007300`), lalu saat ini berhenti di `4014700 Unauthorized. Client` (QRIS) / `4012701 Invalid Token (B2B)` (BRIVA) menunggu whitelist & kredensial Merchant/Partner ID Sandbox resmi dari tim BRI.
 4. **Admin Portal & Audit Trail (`/login` → `/admin-portal` & `/admin/` Django Admin)**:
    * *(Ingat akses Django Admin selalu pakai garis miring di akhir: `https://pendaftaran.mentariku.org/admin/`.)*
-   * Tunjukkan rekap data pendaftar dan tabel **`Log Transaksi Pembayaran` (`PaymentTransactionLog`)** + **`Pengaturan Sistem`** di Django Admin yang merekam setiap request & `responseCode` ke BRI SNAP.
+   * Tunjukkan tabel **`Log Transaksi Pembayaran` (`PaymentTransactionLog`)** yang menampilkan **`BRI_SNAP | TOKEN_B2B | 200 | 2007300` ✅** dan log request payload + header QRIS (`4014700`).
 
 ### Tahap 3 — Penjelasan Arsitektur & Keamanan Teknis (5 Menit)
-* Gunakan diagram alur **Backend Python/Django ↔ BRI SNAP API** dan jelaskan poin-poin di **Bagian 2 & 3** (RSA-SHA256 B2B Token, HMAC-SHA512 Service Header, Anti-Replay Timestamp, Atomic `select_for_update()`, & RBAC).
+* Jelaskan alur **React Frontend ↔ Django Backend (`bri_api.py`) ↔ BRI SNAP API**: rahasia tidak pernah ada di browser, Token B2B pakai RSA-SHA256 (`private_key.pem` ↔ `public_key.pem`), endpoint transaksi pakai HMAC-SHA512 + `X-EXTERNAL-ID` numerik unik, dan webhook callback sudah siap dengan validasi `X-TIMESTAMP` + `X-SIGNATURE` + `transaction.atomic()` idempoten.
 
-### Tahap 4 — Daftar Pertanyaan Penting yang HARUS Anda Tanyakan Balik ke Tim BRI (Closing)
-Jangan sampai rapat selesai tanpa Anda menanyakan 5 hal ini kepada pihak BRI agar integrasi Production langsung jalan mulus:
-1. *"Kami sudah menyiapkan endpoint callback `https://pendaftaran.mentariku.org/api/payment/bri/callback/qris/` dan `/briva/`. Untuk aktivasi verifikasi signature webhook masuk (`BRI_WEBHOOK_VERIFY_SIGNATURE=True`), kami membutuhkan **Public Key BRI** dan konfirmasi **format exact `stringToSign` webhook callback** yang dikirim BRI ke server merchant — apakah memakai Asymmetric RSA (`X-CLIENT-KEY|X-TIMESTAMP` atau hash body) atau Symmetric HMAC?"*
-2. *"Apakah untuk QRIS MPM & BRIVA Production kami memerlukan **whitelist IP public VPS (`31.97.111.124`)** di sisi BRI, dan apakah perlu penyesuaian nilai `CHANNEL-ID`, `MERCHANT-ID`, `TERMINAL-ID`, serta `briva_institution_code` / `partnerServiceId`?"*
-3. *"Apakah ada skenario UAT / test case resmi dari BRI (misal format `partnerReferenceNo` / nominal test tertentu di Sandbox) yang perlu kami jalankan dan kirimkan buktinya (screenshot + log `PaymentTransactionLog`) sebelum kredensial Production diterbitkan?"*
-4. *"Untuk BRIVA Callback notification di SNAP Production, field status sukses apa saja yang dikirim BRI pada payload (misalnya `paymentFlagStatus` atau `trxStatus`), agar kami pastikan pengecekannya 100% sesuai?"*
-5. *"Berapa lama SLA penerbitan kredensial Production (`Client ID`, `Client Secret`, `Merchant ID`, `Terminal ID`, `Institution Code BRIVA`) setelah UAT dinyatakan lolos?"*
+### Tahap 4 — Daftar Pertanyaan & Permintaan Konkret ke Tim BRI (Closing)
+Jangan sampai rapat selesai tanpa menanyakan/meminta 5 poin ini:
+1. **Whitelist & Kredensial Sandbox App `Pendaftaran Mentari`:** *"Token B2B (`/snap/v1.0/access-token/b2b`) dari VPS kami sudah berhasil `2007300`, tetapi hit QRIS MPM v1.1 membalas `4014700 Unauthorized. Client` dan BRIVA `4012701 Invalid Token (B2B)`. Mohon bantuan aktivasi/whitelist kedua produk tersebut beserta nilai `X-PARTNER-ID`, `CHANNEL-ID`, `merchantId`, `terminalId`, dan `partnerServiceId`/kode institusi BRIVA yang ter-mapping ke Client ID kami."*
+2. **Akses Dev Studio / Simulasi Pembayaran Sandbox:** *"Bagaimana cara melakukan simulasi bayar Sandbox QRIS & BRIVA agar callback webhook masuk ke server kami selama masa UAT?"*
+3. **Verifikasi Signature Webhook (`BRI_WEBHOOK_VERIFY_SIGNATURE=True`):** *"Kami sudah menyiapkan endpoint `https://pendaftaran.mentariku.org/api/payment/bri/callback/qris/` dan `/briva/`. Mohon kirimkan **Public Key resmi BRI** serta konfirmasi format exact `stringToSign` webhook callback."*
+4. **Whitelist IP & Payload BRIVA Production:** *"Apakah IP Public VPS kami (`31.97.111.124`) perlu di-whitelist di sisi BRI? Dan di payload callback BRIVA Production, field status sukses apa saja yang dikirim BRI (`paymentFlagStatus`/`trxStatus`)?"*
+5. **Alur & SLA Menuju Go-Live Production:** *"Setelah hasil UAT Sandbox kami kirim, berapa lama proses penerbitan kredensial Production (`Client ID`, `Client Secret`, `Merchant ID`, `Terminal ID`, `BRIVA`)?"*
+
+---
+
+## 7B. Skrip Bicara Siap Baca Saat Zoom / Presentasi dengan Tim BRI API
+
+Gunakan skrip berikut sebagai contekan bicara agar presentasi terasa tenang, teknis, dan tepat sasaran:
+
+> **1. Pembukaan (± 1 menit)**
+> *"Selamat pagi/siang Bapak/Ibu tim BRI API. Perkenalkan, saya Rizal Ahmad Maulana, pengelola IT Portal Pendaftaran Siswa Baru (PPDB) Mentari Islamic School / PKBM Mentari Kayaarta Klaten. Kami sedang mengintegrasikan sistem PPDB online kami di domain `https://pendaftaran.mentariku.org` dengan BRI Open API SNAP untuk pembayaran biaya formulir via QRIS MPM Dinamis v1.1 dan BRIVA Web Service."*
+>
+> **2. Demo Alur User & Keamanan Dasar (± 3 menit — Share Screen Website)**
+> *"Ini adalah website production kami di `https://pendaftaran.mentariku.org`. Calon wali murid memilih unit sekolah, mengisi formulir pendaftaran, lalu diarahkan ke halaman invoice yang dilindungi token akses UUID per tagihan — jadi pendaftar tidak bisa mengintip tagihan siswa lain hanya dengan menebak nomor registrasi. Di halaman tagihan ini sistem menampilkan rincian biaya pendaftaran resmi dari server, kode unik rekonsiliasi, opsi voucher diskon server-side, serta pilihan metode bayar QRIS Dinamis dan BRIVA."*
+>
+> **3. Penjelasan Arsitektur Teknis BRI SNAP (± 3 menit — Tunjukkan `PaymentTransactionLog` di `/admin/`)**
+> *"Dari sisi integrasi SNAP BI, seluruh komunikasi ke BRI dilakukan server-to-server dari Backend Django kami; frontend React sama sekali tidak memegang Client Secret maupun Private Key. Untuk mendapatkan B2B Access Token (`/snap/v1.0/access-token/b2b`), backend menandatangani `client_id|timestamp` dengan RSA-SHA256 PKCS8 2048-bit. Seperti yang terlihat di Log Transaksi Admin kami ini, permintaan `TOKEN_B2B` dari VPS kami ke Sandbox BRI sudah berhasil dengan status `HTTP 200` (`responseCode 2007300`), dan token kami cache di server."*
+>
+> *"Untuk endpoint bisnis QRIS MPM Dinamis (`/snap/v1.1/qr/qr-mpm-generate`) dan BRIVA (`/snap/v1.0/transfer-va/create-va`), backend kami sudah membentuk signature `HMAC-SHA512`, `X-TIMESTAMP` WIB ISO-8601, dan `X-EXTERNAL-ID` numerik unik. Di sisi penerimaan notifikasi, kami juga sudah menyiapkan dua endpoint HTTPS callback (`/api/payment/bri/callback/qris/` dan `/briva/`) lengkap dengan pengecekan `X-TIMESTAMP`, verifikasi `X-SIGNATURE`, validasi nominal bayar, serta row-level locking atomik agar idempoten bila terjadi callback ganda."*
+>
+> **4. Penyampaian Kondisi Sandbox Saat Ini & Permintaan ke Tim BRI (± 3 menit — Inti Diskusi)**
+> *"Saat ini di Environment Sandbox dengan App `Pendaftaran Mentari`, `TOKEN_B2B` sudah berhasil (`2007300`). Namun ketika menembak `qr-mpm-generate` dengan sample Merchant ID dari docs (`00007100010926`), kami mendapat `4014700: Unauthorized. Client`. Sedangkan saat menembak `create-va` BRIVA, kami mendapat `4012701: Invalid Token (B2B)` dan menu Dev Studio meminta pengajuan whitelist.*
+> *Oleh karena itu, hari ini kami mohon arahan dari tim BRI:*
+> *1) Untuk aktivasi/whitelist produk QRIS MPM Dinamis dan BRIVA Sandbox pada App kami,*
+> *2) Konfirmasi nilai `X-PARTNER-ID`, `CHANNEL-ID`, `merchantId`, `terminalId`, dan `Institution Code BRIVA` yang benar untuk App kami,*
+> *3) Mekanisme simulasi pembayaran UAT, Public Key BRI untuk verifikasi callback, serta persyaratan whitelist IP (`31.97.111.124`) menuju Production. Terima kasih."*
 
 ---
 
 ## 8. Checklist Singkat Sebelum & Sesudah Rapat BRI
 
 ### Sebelum Presentasi / Zoom dengan BRI
-- [ ] **Tutup semua tab rahasia di VS Code** (`private_key.pem`, `Backend/.env`, `postman_helper_qris.py`) sebelum share screen! (Jika ingin menunjukkan kode saat Zoom, hanya siapkan file non-rahasia seperti `Backend/payment/bri_api.py`.)
+- [ ] **Tutup semua tab rahasia di VS Code** (`private_key.pem`, `Backend/.env`, `postman_helper_qris.py`, `postman_helper.py`) sebelum share screen! (Jika ingin menunjukkan kode saat Zoom, cukup tampilkan [Backend/payment/bri_api.py](file:///c:/xampp/htdocs/mis_dev/Pendaftaran_MIS/Backend/payment/bri_api.py) atau [Backend/payment/views.py](file:///c:/xampp/htdocs/mis_dev/Pendaftaran_MIS/Backend/payment/views.py).)
 - [ ] Pastikan `https://pendaftaran.mentariku.org` bisa dibuka lancar, SSL hijau aktif, dan `pm2 status` menunjukkan `pendaftaran-backend` `online`.
-- [ ] Jika sudah punya App Sandbox di `developer.bri.co.id`, isi kredensial Sandbox ke `Backend/.env` + upload `public_key.pem` ke portal BRI + `pm2 restart pendaftaran-backend --update-env` supaya QRIS Sandbox bisa tampil live saat demo. (Jika belum punya, siap jelaskan bahwa server sudah menunggu kredensial Sandbox/Production resmi BRI.)
-- [ ] Siapkan 1 data pendaftaran contoh yang baru dibuat (misalnya hasil tes `MIS-2026-652462`) agar demo di Zoom langsung mulus tanpa menunggu mengetik formulir panjang.
-- [ ] Pastikan tab browser sudah siap: Halaman Utama, Form Daftar, Halaman Tagihan, Portal Siswa (`/login`), Admin Portal (`/admin-portal`), dan Django Admin (`/admin/` — pakai `/` di akhir).
-- [ ] Siapkan teks salinan di Notepad: IP Public VPS (`31.97.111.124`), domain `https://pendaftaran.mentariku.org`, dua URL callback (`.../api/payment/bri/callback/qris/` & `.../briva/`), serta isi `/home/mentariku-laporan/htdocs/Pendaftaran_MIS/public_key.pem`.
+- [ ] Pastikan tab browser sudah siap: Halaman Utama, Form Daftar, Halaman Tagihan `MIS-2026-652462` (`Rp 350.445`), Portal Siswa (`/login`), Admin Portal (`/admin-portal`), dan Django Admin (`/admin/payment/paymenttransactionlog/` yang menunjukkan `TOKEN_B2B 2007300`).
+- [ ] Siapkan teks salinan di Notepad: IP Public VPS (`31.97.111.124`), `Client ID` Sandbox (`2EAYwMs99t3YSmsak45GINC1s7aSDjmJ`), domain `https://pendaftaran.mentariku.org`, dua URL callback (`.../api/payment/bri/callback/qris/` & `.../briva/`), serta isi `public_key.pem` dari VPS.
 
-### Setelah Mendapat Kredensial & Dokumen Teknis dari BRI (Menuju Go-Live Production)
-- [ ] **Rotate kunci rahasia sebelum Go-Live Production:** generate ulang sepasang `private_key.pem` & `public_key.pem` baru (`chmod 600 private_key.pem`) serta ganti `SECRET_KEY` di `Backend/.env` (karena key/secret latihan sebelumnya sempat tampil di layar/chat).
-- [ ] Jalankan skenario UAT Sandbox sesuai arahan tim BRI dan simpan bukti lognya (`PaymentTransactionLog`).
-- [ ] Sesuaikan verifikasi `BriBrivaCallbackAPIView` (`paymentFlagStatus`) & format `stringToSign` callback sesuai dokumen teknis resmi BRI.
-- [ ] Aktifkan `transaction.atomic()` + `select_for_update()` pada kuota `VoucherDiskon` di `ApplyVoucherAPIView`.
-- [ ] Bersihkan hardcoded credential sandbox dari `postman_helper.py` & `postman_helper_qris.py`.
-- [ ] Pertimbangkan migrasi DB dari `db.sqlite3` ke **PostgreSQL** (+ Redis Cache bila multi-worker) dan aktifkan `BRI_IS_PRODUCTION=True`, `BRI_BANK_PUBLIC_KEY_PATH=...`, serta **`BRI_WEBHOOK_VERIFY_SIGNATURE=True`** di `Backend/.env`, lalu restart PM2 (`pm2 restart pendaftaran-backend --update-env`).
+### Setelah Mendapat Whitelist / Kredensial Resmi dari BRI
+- [ ] Isi `BRI_PARTNER_ID`, `BRI_CHANNEL_ID`, `BRI_MERCHANT_ID`, `BRI_TERMINAL_ID`, dan `BRI_BRIVA_INSTITUTION_CODE` / `BRI_BRIVA_NO` resmi di `Backend/.env` VPS, lalu `pm2 restart pendaftaran-backend --update-env`.
+- [ ] Jalankan skenario UAT Sandbox QRIS + BRIVA sesuai arahan tim BRI dan simpan screenshot + log `PaymentTransactionLog`.
+- [ ] **Sebelum Go-Live Production:** generate keypair RSA baru khusus Production (`chmod 600 private_key.pem`), simpan Public Key resmi BRI ke `BRI_BANK_PUBLIC_KEY_PATH`, aktifkan **`BRI_WEBHOOK_VERIFY_SIGNATURE=True`**, ubah **`BRI_IS_PRODUCTION=True`**, lalu `pm2 restart pendaftaran-backend --update-env`.
+- [ ] Pertimbangkan migrasi DB dari `db.sqlite3` ke **PostgreSQL** (+ Redis Cache bila multi-worker Gunicorn) sebelum puncak PPDB.
 
 ---
 
-## 9. Peta File Penting yang Wajib Anda Pelajari (Lokasi Kode & Endpoint)
+## 9. Peta File Penting yang Wajib Anda Pelajari (Sesuai Kode Real Saat Ini)
 
-Jika Anda ingin membuka dan mempelajari langsung bagian inti sistem tanpa tersesat di banyaknya file, cukup fokus pada **15 file inti** berikut ini:
+Jika Anda ingin membuka dan mempelajari langsung bagian inti sistem tanpa tersesat di banyaknya file, cukup fokus pada **16 file inti** berikut ini:
 
 ### A. Pintu Masuk Konfigurasi & Routing Utama
 1. **`Backend/core/settings.py`**
-   * Mengatur mode `DEBUG` (otomatis fail-closed di production jika `SECRET_KEY` kosong atau `ALLOWED_HOSTS=*`), koneksi database (SQLite/PostgreSQL/MySQL), CORS & CSRF whitelist, Security Headers (HSTS, Cookie HttpOnly/Secure, Clickjacking), `REST_FRAMEWORK` (JWT default & Rate Limit), serta masa berlaku token `SIMPLE_JWT`.
+   * Memuat `.env` dengan `load_dotenv(BASE_DIR / '.env', override=True)`, mengatur mode `DEBUG` (fail-closed di production jika `SECRET_KEY` kosong atau `ALLOWED_HOSTS=*`), koneksi DB, `CORS_ALLOWED_ORIGINS`, **`CORS_ALLOW_HEADERS` (`*default_headers, 'x-invoice-token'`)**, `CSRF_TRUSTED_ORIGINS`, Security Headers, `REST_FRAMEWORK` (JWT & Rate Limit), dan masa berlaku token `SIMPLE_JWT`.
 2. **`Backend/core/urls.py`**
    * Pembagi URL root backend: `/admin/` (Django Admin), `/api/` (diteruskan ke `ppdb/urls.py`), dan `/api/payment/` (diteruskan ke `payment/urls.py`).
 3. **`Backend/.env` & `Backend/.env.example`**
-   * Menyimpan rahasia environment (`SECRET_KEY`, `BRI_IS_PRODUCTION`, `BRI_CLIENT_ID`, `BRI_CLIENT_SECRET`, `BRI_MERCHANT_ID`, `BRI_TERMINAL_ID`, `BRI_BRIVA_INSTITUTION_CODE`, `BRI_BRIVA_NO`, `BRI_PRIVATE_KEY_PATH`, `BRI_BANK_PUBLIC_KEY_PATH`, `BRI_WEBHOOK_VERIFY_SIGNATURE`).
-4. **`Backend/generate_rsa.py`**
-   * Script untuk membuat pasangan kunci **RSA 2048-bit PKCS8** (`private_key.pem` & `public_key.pem`). File `public_key.pem` itulah yang didaftarkan ke portal BRI Developer.
+   * Menyimpan rahasia environment (`SECRET_KEY`, `BRI_IS_PRODUCTION`, `BRI_CLIENT_ID`, `BRI_CLIENT_SECRET`, `BRI_PARTNER_ID`, `BRI_CHANNEL_ID`, `BRI_MERCHANT_ID`, `BRI_TERMINAL_ID`, `BRI_BRIVA_INSTITUTION_CODE`, `BRI_BRIVA_NO`, `BRI_PRIVATE_KEY_PATH`, `BRI_BANK_PUBLIC_KEY_PATH`, `BRI_WEBHOOK_VERIFY_SIGNATURE`).
+4. **`generate_rsa.py`** *(di root `Pendaftaran_MIS/` dan `Backend/`)*
+   * Script untuk membuat pasangan kunci **RSA 2048-bit PKCS8** (`private_key.pem` & `public_key.pem`). File `public_key.pem` itulah yang didaftarkan ke portal BRI Developer (`Pengaturan Kunci SNAP`).
 
 ### B. Jantung Integrasi BRI API & Keamanan Pembayaran (`Backend/payment/`)
 5. **`Backend/payment/urls.py`**
    * Daftar seluruh route endpoint pembayaran (`/api/payment/tagihan/<no_registrasi>/`, `cek-pembayaran/`, `regenerate/`, `apply-voucher/`, `upload-bukti/`, callback webhook `bri/callback/qris/` & `bri/callback/briva/`, serta `admin/logs/`).
-6. **`Backend/payment/bri_api.py`** *(File paling penting saat presentasi ke tim BRI)*
-   * `get_bri_config_dict()` (baris 40): membaca kredensial BRI dari `.env` (prioritas 1) atau DB `PengaturanSistem` (prioritas 2) serta menentukan base URL Sandbox vs Production.
-   * `generate_rsa_signature()` (baris 138) & `get_b2b_snap_token()` (baris 187): tanda tangan RSA-SHA256 & permintaan Access Token B2B BRI SNAP + cache server.
-   * `generate_hmac_signature()` (baris 156): tanda tangan HMAC-SHA512 untuk seluruh endpoint transaksi.
-   * `generate_qris_dynamic()` (baris 266) & `query_qris_status()` (baris 391): generate & query QRIS MPM BRI.
-   * `create_briva()` (baris 472) & `inquiry_briva_status()` (baris 559): create & inquiry Virtual Account BRIVA.
-   * `mark_tagihan_paid()` (baris 357): fungsi atomik `select_for_update()` yang idempoten + validasi nominal bayar.
-   * `verify_bri_callback_signature()` (baris 623): verifikasi `X-TIMESTAMP` (window 15 menit) dan `X-SIGNATURE` webhook masuk.
-7. **`Backend/payment/views.py`**
-   * `_is_authorized_for_tagihan()` (baris 30): gerbang anti-IDOR invoice (cek JWT atau `X-Invoice-Token` via `hmac.compare_digest()`).
-   * `TagihanDetailAPIView` (baris 55), `CekPembayaranAPIView` (baris 75), `RegeneratePaymentAPIView` (baris 107), `ApplyVoucherAPIView` (baris 150), `UploadBuktiPembayaranAPIView` (baris 230).
-   * `BriQrisCallbackAPIView` (baris 263) & `BriBrivaCallbackAPIView` (baris 330): penerima webhook notification BRI SNAP.
-   * `AdminPaymentLogsAPIView` (baris 393): endpoint melihat 200 log audit transaksi terakhir khusus Admin.
+6. **`Backend/payment/bri_api.py`** *(File paling penting saat presentasi ke tim BRI — 718 baris)*
+   * `_read_pem_from_path()` (baris 29) & `get_bri_config_dict()` (baris 47): membaca file `.pem` (termasuk fallback `Backend/` dan parent root) serta kredensial BRI dari `.env` (prioritas 1) atau DB `PengaturanSistem` (prioritas 2).
+   * `generate_external_id()` (baris 111): numerik unik 36 digit (QRIS) dan maks 9 digit (BRIVA).
+   * `generate_rsa_signature()` (baris 152) & `get_b2b_snap_token()` (baris 201): tanda tangan RSA-SHA256 & permintaan Access Token B2B BRI SNAP + cache server.
+   * `generate_hmac_signature()` (baris 170), `_build_snap_service_headers()` (baris 264), & `_post_snap_service()` (baris 280): tanda tangan HMAC-SHA512 + retry otomatis 1x bila `401`.
+   * `generate_qris_dynamic()` (baris 300) & `query_qris_status()` (baris 423): generate & query QRIS MPM Dinamis v1.1/v1.0.
+   * `mark_tagihan_paid()` (baris 389): fungsi atomik `select_for_update()` yang idempoten + validasi nominal bayar.
+   * `create_briva()` (baris 500) & `inquiry_briva_status()` (baris 586): create & inquiry Virtual Account BRIVA v1.0 (dengan padding 8 karakter `partnerServiceId`).
+   * `verify_bri_callback_signature()` (baris 653): verifikasi `X-TIMESTAMP` (window 15 menit) dan `X-SIGNATURE` webhook masuk.
+7. **`Backend/payment/views.py`** *(428 baris)*
+   * `_is_authorized_for_tagihan()` (baris 31): gerbang anti-IDOR invoice (cek JWT atau `X-Invoice-Token` via `hmac.compare_digest()`).
+   * `TagihanDetailAPIView` (baris 56), `CekPembayaranAPIView` (baris 76), `RegeneratePaymentAPIView` (baris 108), `ApplyVoucherAPIView` (baris 151 — dengan `transaction.atomic()` & `select_for_update()`), `UploadBuktiPembayaranAPIView` (baris 249).
+   * `BriQrisCallbackAPIView` (baris 282) & `BriBrivaCallbackAPIView` (baris 349 — dengan pengecekan `paymentFlagStatus` / `trxStatus`): penerima webhook notification BRI SNAP.
+   * `AdminPaymentLogsAPIView` (baris 423): endpoint melihat 200 log audit transaksi terakhir khusus Admin.
 8. **`Backend/payment/models.py`**
    * Definisi tabel `PengaturanSistem`, `VoucherDiskon`, `TagihanPendaftaran` (termasuk field `access_token` UUID), dan `PaymentTransactionLog`.
+9. **`Backend/payment/tests.py` & `Backend/ppdb/tests.py`**
+   * 9 unit test otomatis yang memverifikasi anti-IDOR, proteksi RBAC Admin, validasi nominal/status webhook QRIS & BRIVA, voucher, serta CORS preflight `x-invoice-token`.
 
 ### C. Inti Pendaftaran, Akun Siswa, & Keamanan Upload (`Backend/ppdb/`)
-9. **`Backend/ppdb/urls.py` & `Backend/ppdb/views.py`**
-   * Endpoint pendaftaran (`POST /api/daftar/` di `PendaftarCreateAPIView`), login JWT (`/api/login/`), cek status ganda (`/api/cek-status/` di `CekStatusPublikAPIView`), dashboard siswa (`/api/dashboard-data/`), dan seluruh endpoint Admin Portal (`/api/admin/...`).
-10. **`Backend/ppdb/permissions.py`**
+10. **`Backend/ppdb/urls.py` & `Backend/ppdb/views.py`**
+    * Endpoint pendaftaran (`POST /api/daftar/` di `PendaftarCreateAPIView`), login JWT (`/api/login/`), cek status ganda (`/api/cek-status/` di `CekStatusPublikAPIView`), dashboard siswa (`/api/dashboard-data/`), dan seluruh endpoint Admin Portal (`/api/admin/...`).
+11. **`Backend/ppdb/permissions.py`**
     * Definisi `IsPPDBAdmin` (`is_staff`/`is_superuser`), `IsAdminOrReadOnly`, dan kelas rate limit (`LoginRateThrottle`, `DaftarRateThrottle`, `StatusCheckRateThrottle`, `PaymentRateThrottle`).
-11. **`Backend/ppdb/validators.py`**
+12. **`Backend/ppdb/validators.py`**
     * Validasi ukuran maks 2 MB, ekstensi whitelist, pengecekan *magic bytes* biner file (`_check_magic_bytes`), dan generator nama file acak UUID (`safe_dokumen_upload_path`, `safe_bukti_upload_path`).
-12. **`Backend/ppdb/serializers.py` & `Backend/ppdb/models.py`**
+13. **`Backend/ppdb/serializers.py` & `Backend/ppdb/models.py`**
     * `PendaftarSerializer` mengunci field status (`read_only_fields`) untuk mencegah manipulasi status bayar/kelulusan; `models.py` mendefinisikan struktur data Pendaftar, Unit, Gelombang, dan Jadwal.
 
 ### D. Frontend React & Integrasi UI (`Frontend/src/`)
-13. **`Frontend/src/api/axiosInstance.js` & `Frontend/src/App.jsx`**
+14. **`Frontend/src/api/axiosInstance.js` & `Frontend/src/App.jsx`**
     * `axiosInstance.js` mengatur `getBaseApiUrl()`, otomatis menyisipkan `Bearer access_token` pada header setiap request, dan auto-redirect ke `/login` saat `401`. `App.jsx` memetakan seluruh rute URL halaman web.
-14. **`Frontend/src/pages/landingpage/FormDaftarAwal.jsx`**
+15. **`Frontend/src/pages/landingpage/FormDaftarAwal.jsx`**
     * Menangani formulir pendaftaran publik `/daftar/:id`, upload berkas, submit `FormData` ke `POST /api/daftar/`, lalu meneruskan `no_registrasi` & `invoice_token` ke halaman tagihan.
-15. **`Frontend/src/pages/landingpage/TagihanPembayaran.jsx`** *(Halaman paling sering didemokan)*
-    * Halaman `/tagihan/:id?token=...` yang menampilkan rincian biaya + kode unik, voucher diskon, render `QRCodeSVG` (`qrcode.react`) untuk QRIS Dinamis, tab BRIVA, polling status tiap 5 detik, dan tombol `Cek Status Pembayaran`.
+16. **`Frontend/src/pages/landingpage/TagihanPembayaran.jsx`** *(Halaman paling sering didemokan)*
+    * Halaman `/tagihan/:id?token=...` yang menampilkan rincian biaya + kode unik, pesan error koneksi/CORS yang informatif, voucher diskon, render `QRCodeSVG` (`qrcode.react`) untuk QRIS Dinamis, tab BRIVA, polling status tiap 5 detik, dan tombol `Cek Status Pembayaran`.
 

@@ -229,7 +229,9 @@ export default function TagihanKeuangan() {
                   </span>
                 </td>
                 <td className="py-4 px-4 text-xs font-semibold text-slate-700">
-                  QRIS SNAP BRI / Transfer
+                  {tagihan?.metode_pembayaran === 'BRIVA'
+                    ? 'Virtual Account BRIVA (BRI SNAP)'
+                    : 'QRIS Dinamis (BRI SNAP)'}
                 </td>
                 <td className="py-4 px-4 text-xs font-medium text-slate-600">
                   {tglBayar}

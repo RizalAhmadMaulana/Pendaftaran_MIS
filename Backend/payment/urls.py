@@ -9,6 +9,9 @@ from .views import (
     BriQrisCallbackAPIView,
     BriBrivaCallbackAPIView,
     AdminPaymentLogsAPIView,
+    AdminBrivaManageAPIView,
+    AdminBrivaReportAPIView,
+    AdminSandboxSimulateCallbackAPIView,
 )
 
 urlpatterns = [
@@ -22,7 +25,13 @@ urlpatterns = [
     # Webhook Callback Resmi BRI SNAP (Daftarkan URL HTTPS ini ke Developer Portal BRI)
     path('bri/callback/qris/', BriQrisCallbackAPIView.as_view(), name='bri_callback_qris'),
     path('bri/callback/briva/', BriBrivaCallbackAPIView.as_view(), name='bri_callback_briva'),
+    # Alias path standar dokumentasi SNAP BI BRI (via /api/payment/...)
+    path('snap/v1.0/transfer-va/notify-payment-intrabank/', BriBrivaCallbackAPIView.as_view(), name='bri_snap_notify_intrabank'),
+    path('snap/v1.0/qr/qr-mpm-notify/', BriQrisCallbackAPIView.as_view(), name='bri_snap_qris_notify'),
 
-    # Admin Audit Log Transaksi
+    # Admin Audit Log, Rekonsiliasi & Manajemen BRIVA + Simulasi Sandbox
     path('admin/logs/', AdminPaymentLogsAPIView.as_view(), name='payment_admin_logs'),
+    path('admin/briva/manage/', AdminBrivaManageAPIView.as_view(), name='payment_admin_briva_manage'),
+    path('admin/briva/report/', AdminBrivaReportAPIView.as_view(), name='payment_admin_briva_report'),
+    path('admin/sandbox/simulate-callback/', AdminSandboxSimulateCallbackAPIView.as_view(), name='payment_admin_sandbox_simulate'),
 ]

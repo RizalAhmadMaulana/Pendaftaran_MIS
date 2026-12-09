@@ -1,5 +1,6 @@
 from datetime import date, timedelta
-from unittest.mock import patch
+import json
+from unittest.mock import MagicMock, patch
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from django.contrib.auth.models import User
@@ -8,10 +9,17 @@ from rest_framework.test import APIClient
 
 from ppdb.models import Pendaftar
 from .bri_api import (
+    create_briva,
+    delete_briva,
     generate_external_id,
     generate_hmac_signature,
+    generate_qris_dynamic,
     generate_rsa_signature,
+    get_briva_report,
+    inquiry_briva_status,
     mark_tagihan_paid,
+    query_qris_status,
+    update_briva,
 )
 from .models import TagihanPendaftaran, VoucherDiskon
 
@@ -32,6 +40,7 @@ class BriPaymentAndSecurityTests(TestCase):
             total_tagihan=350445,
             metode_pembayaran="QRIS",
             partner_reference_no="QRIS123456",
+            bri_reference_no="409676201434",
             briva_no="77777000000888111",
         )
         self.siswa_user = User.objects.create_user(username="MIS-2026-888111", password="PasswordKuat123")
@@ -147,8 +156,220 @@ class BriPaymentAndSecurityTests(TestCase):
             format="json",
         )
         self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data.get("responseCode"), "2003400")
         self.tagihan.refresh_from_db()
         self.assertEqual(self.tagihan.status, "UNPAID")
+
+    @patch("payment.views.verify_bri_callback_signature", return_value=(True, "Mock OK"))
+    def test_briva_push_notification_official_payload_marks_paid(self, _mock_sig):
+        payload = {
+            "partnerServiceId": "   77777",
+            "customerNo": "000000888111",
+            "virtualAccountNo": "   77777000000888111",
+            "paymentRequestId": "2027912345671234567",
+            "trxDateTime": "2026-12-09T10:15:00+07:00",
+            "additionalInfo": {
+                "idApp": "24123244",
+                "passApp": "354324134",
+                "paymentAmount": "350445",
+                "terminalId": "1",
+                "bankId": "002",
+            },
+        }
+        res = self.client.post(
+            "/api/payment/snap/v1.0/transfer-va/notify-payment-intrabank/",
+            payload,
+            format="json",
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data.get("responseCode"), "2003400")
+        self.assertEqual(res.data.get("virtualAccountData", {}).get("paymentStatus"), "Success")
+        self.tagihan.refresh_from_db()
+        self.pendaftar.refresh_from_db()
+        self.assertEqual(self.tagihan.status, "PAID")
+        self.assertEqual(self.tagihan.bri_reference_no, "2027912345671234567")
+        self.assertEqual(self.pendaftar.status_pembayaran, "LUNAS")
+
+    @patch("payment.views.verify_bri_callback_signature", return_value=(True, "Mock OK"))
+    def test_briva_push_notification_rejects_short_pay(self, _mock_sig):
+        res = self.client.post(
+            "/api/payment/bri/callback/briva/",
+            {
+                "partnerServiceId": "   77777",
+                "customerNo": "000000888111",
+                "virtualAccountNo": "   77777000000888111",
+                "paymentRequestId": "2027912345679999",
+                "trxDateTime": "2026-12-09T10:15:00+07:00",
+                "additionalInfo": {"paymentAmount": "100000"},
+            },
+            format="json",
+        )
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(res.data.get("responseCode"), "4003413")
+        self.tagihan.refresh_from_db()
+        self.assertEqual(self.tagihan.status, "UNPAID")
+
+    @patch.dict("os.environ", {
+        "BRI_WEBHOOK_VERIFY_SIGNATURE": "True",
+        "BRI_WEBHOOK_VERIFY_TIMESTAMP": "False",
+        "BRI_CLIENT_SECRET": "test_secret_12345",
+    })
+    def test_webhook_hmac_signature_verification(self):
+        path = "/api/payment/bri/callback/briva/"
+        body = {
+            "partnerServiceId": "   77777",
+            "customerNo": "000000888111",
+            "virtualAccountNo": "   77777000000888111",
+            "paymentRequestId": "SIGTEST001",
+            "trxDateTime": "2026-12-09T10:15:00+07:00",
+            "additionalInfo": {"paymentAmount": "350445"},
+        }
+        raw_body = json.dumps(body)
+        timestamp = "2026-12-09T10:15:00+07:00"
+        bearer = "tok_bri_123"
+        valid_sig = generate_hmac_signature("POST", path, bearer, raw_body, timestamp, "test_secret_12345")
+
+        res_bad = self.client.post(
+            path,
+            data=raw_body,
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {bearer}",
+            HTTP_X_TIMESTAMP=timestamp,
+            HTTP_X_SIGNATURE="invalid_sig",
+        )
+        self.assertEqual(res_bad.status_code, 401)
+        self.assertEqual(res_bad.data.get("responseCode"), "4013401")
+
+        res_ok = self.client.post(
+            path,
+            data=raw_body,
+            content_type="application/json",
+            HTTP_AUTHORIZATION=f"Bearer {bearer}",
+            HTTP_X_TIMESTAMP=timestamp,
+            HTTP_X_SIGNATURE=valid_sig,
+        )
+        self.assertEqual(res_ok.status_code, 200)
+        self.assertEqual(res_ok.data.get("responseCode"), "2003400")
+
+    @patch("payment.bri_api.get_b2b_snap_token", return_value="dummy_token")
+    @patch("payment.bri_api.requests.request")
+    @patch.dict("os.environ", {
+        "BRI_CLIENT_SECRET": "test_secret_12345",
+        "BRI_MERCHANT_ID": "00007100010926",
+        "BRI_TERMINAL_ID": "213141251124",
+        "BRI_BRIVA_INSTITUTION_CODE": "77777",
+        "BRI_BRIVA_NO": "77777",
+    })
+    def test_qris_v11_and_briva_ws_endpoints_and_payloads(self, mock_request, _mock_token):
+        mock_res = MagicMock()
+        mock_res.status_code = 200
+        mock_res.content = b'{}'
+
+        # 1. QRIS Inquiry v1.1 uses /snap/v1.1/qr/qr-mpm-query & additionalInfo.terminalId
+        mock_res.json.return_value = {
+            "responseCode": "2005100",
+            "responseMessage": "Successful",
+            "originalReferenceNo": "409676201434",
+            "serviceCode": "47",
+            "latestTransactionStatus": "00",
+            "transactionStatusDesc": "Successfully",
+            "amount": {"value": "350445.00", "currency": "IDR"},
+        }
+        mock_request.return_value = mock_res
+        res_qris = query_qris_status(self.tagihan)
+        self.assertTrue(res_qris["paid"])
+        call_args = mock_request.call_args
+        self.assertEqual(call_args[0][0], "POST")
+        self.assertTrue(call_args[0][1].endswith("/snap/v1.1/qr/qr-mpm-query"))
+        sent_qris_body = json.loads(call_args[1]["data"])
+        self.assertEqual(sent_qris_body["originalReferenceNo"], "409676201434")
+        self.assertEqual(sent_qris_body["additionalInfo"]["terminalId"], "213141251124")
+
+        # 2. BRIVA Inquiry Status uses /snap/v1.0/transfer-va/status & additionalInfo.paidStatus
+        self.tagihan.status = "UNPAID"
+        self.tagihan.save(update_fields=["status"])
+        mock_res.json.return_value = {
+            "responseCode": "2002600",
+            "responseMessage": "Successful",
+            "virtualAccountData": {"partnerServiceId": "   77777"},
+            "additionalInfo": {"paidStatus": "Y"},
+        }
+        res_briva = inquiry_briva_status(self.tagihan)
+        self.assertTrue(res_briva["paid"])
+        self.assertTrue(mock_request.call_args[0][1].endswith("/snap/v1.0/transfer-va/status"))
+
+        # 3. BRIVA Create, Update (PUT), Report (POST), Delete (DELETE)
+        mock_res.json.return_value = {
+            "responseCode": "2002700",
+            "responseMessage": "Successful",
+            "virtualAccountData": {"virtualAccountNo": "   77777000000888111"},
+        }
+        self.assertTrue(create_briva(self.tagihan)["success"])
+        self.assertTrue(mock_request.call_args[0][1].endswith("/snap/v1.0/transfer-va/create-va"))
+
+        mock_res.json.return_value = {"responseCode": "2002800", "responseMessage": "Successful"}
+        self.assertTrue(update_briva(self.tagihan)["success"])
+        self.assertEqual(mock_request.call_args[0][0], "PUT")
+        self.assertTrue(mock_request.call_args[0][1].endswith("/snap/v1.0/transfer-va/update-va"))
+
+        mock_res.json.return_value = {"responseCode": "2003500", "responseMessage": "Successful", "virtualAccountData": []}
+        self.assertTrue(get_briva_report("2026-12-09")["success"])
+        self.assertTrue(mock_request.call_args[0][1].endswith("/snap/v1.0/transfer-va/report"))
+
+        mock_res.json.return_value = {"responseCode": "2003100", "responseMessage": "Successful"}
+        self.assertTrue(delete_briva(self.tagihan)["success"])
+        self.assertEqual(mock_request.call_args[0][0], "DELETE")
+        self.assertTrue(mock_request.call_args[0][1].endswith("/snap/v1.0/transfer-va/delete-va"))
+
+    @override_settings(DEBUG=True)
+    @patch.dict("os.environ", {"BRI_IS_PRODUCTION": "False", "BRI_BRIVA_INSTITUTION_CODE": "77777", "BRI_BRIVA_NO": "77777"})
+    def test_admin_sandbox_simulate_callback(self):
+        self.client.force_authenticate(user=self.siswa_user)
+        res_forbidden = self.client.post(
+            "/api/payment/admin/sandbox/simulate-callback/",
+            {"no_registrasi": self.pendaftar.no_registrasi, "metode": "BRIVA"},
+            format="json",
+        )
+        self.assertEqual(res_forbidden.status_code, 403)
+
+        self.client.force_authenticate(user=self.admin_user)
+        res_ok = self.client.post(
+            "/api/payment/admin/sandbox/simulate-callback/",
+            {"no_registrasi": self.pendaftar.no_registrasi, "metode": "BRIVA"},
+            format="json",
+        )
+        self.assertEqual(res_ok.status_code, 200)
+        self.assertEqual(res_ok.data["callback_response"]["responseCode"], "2003400")
+        self.tagihan.refresh_from_db()
+        self.assertEqual(self.tagihan.status, "PAID")
+
+    @override_settings(DEBUG=False)
+    @patch.dict("os.environ", {
+        "BRI_IS_PRODUCTION": "True",
+        "BRI_SANDBOX_FALLBACK_GENERATE": "True",
+        "BRI_CLIENT_SECRET": "test_secret_12345",
+        "BRI_MERCHANT_ID": "00007100010926",
+        "BRI_TERMINAL_ID": "213141251124",
+    })
+    @patch("payment.bri_api.get_b2b_snap_token", return_value=None)
+    def test_sandbox_fallback_never_runs_in_production(self, _mock_tok):
+        res = generate_qris_dynamic(self.tagihan)
+        self.assertFalse(res.get("success"))
+
+    @override_settings(DEBUG=True)
+    @patch.dict("os.environ", {
+        "BRI_IS_PRODUCTION": "False",
+        "BRI_SANDBOX_FALLBACK_GENERATE": "True",
+        "BRI_CLIENT_SECRET": "test_secret_12345",
+        "BRI_MERCHANT_ID": "00007100010926",
+        "BRI_TERMINAL_ID": "213141251124",
+    })
+    @patch("payment.bri_api.get_b2b_snap_token", return_value=None)
+    def test_sandbox_fallback_works_in_debug_sandbox(self, _mock_tok):
+        res = generate_qris_dynamic(self.tagihan)
+        self.assertTrue(res.get("success"))
+        self.assertTrue(res.get("sandboxFallback"))
+        self.assertTrue(res.get("qrContent", "").startswith("000201"))
 
     @override_settings(
         CORS_ALLOWED_ORIGINS=["http://localhost:5173"],

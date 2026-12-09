@@ -1389,6 +1389,45 @@ Persiapan presentasi teknis dan audit keamanan portal **`Pendaftaran_MIS`** bers
 **4. Panduan Deployment & GitHub:**
 - Memperbarui `.gitignore` agar `Backend/media/bukti_bayar/` dan `Backend/staticfiles/` tidak ter-commit, serta membuat `TUTORIAL_DEPLOY_BRI.md` berisi langkah migrasi DB lokal, deployment VPS production, dan script PowerShell push GitHub.
 
+---
+
+### Session 46 - 9 Desember 2026 (Penyelarasan Penuh BRIAPI SNAP BI: BRIVA WS, QRIS v1.1, Push Notification Intrabank, Simulator Sandbox, & Dokumentasi Deploy)
+
+**Latar Belakang & Tujuan:**
+Menyelaraskan 100% implementasi kode `Pendaftaran_MIS` dengan spesifikasi resmi **BRI API Dev Portal SNAP BI** (BRIVA WS v1.0, QRIS MPM Dinamis v1.1, dan Push Notification Intrabank) yang diterima bersama dokumen tata kelola BRI, memperbaiki bug endpoint/payload pada hasil audit sandbox, serta menyediakan mode simulasi Sandbox aman agar ketiga fitur dapat diuji end-to-end.
+
+**1. Perbaikan & Penambahan Layanan BRI SNAP (`Backend/payment/bri_api.py`):**
+- **Generalisasi HTTP Client (`_send_snap_request`):** Mendukung method `POST`, `PUT`, dan `DELETE` dengan tanda tangan `HMAC-SHA512` sesuai method HTTP masing-masing serta retry otomatis `1x` jika HTTP `401` dan parsing JSON yang aman.
+- **QRIS MPM Dinamis v1.1:**
+  - `generate_qris_dynamic()`: Menyesuaikan payload default `POST /snap/v1.1/qr/qr-mpm-generate` sesuai Request Structure resmi (`partnerReferenceNo`, `amount`, `merchantId`, `terminalId`), dengan opsi env `BRI_QRIS_SEND_VALIDITY_PERIOD`.
+  - `query_qris_status()`: Memperbaiki endpoint dari `/snap/v1.0/qr/qr-mpm-query` ke **`/snap/v1.1/qr/qr-mpm-query`** dan menyesuaikan payload ke `originalReferenceNo`, `serviceCode: "47"`, dan `additionalInfo: {"terminalId": ...}`.
+- **BRIVA Web Service v1.0 Lengkap (`X-EXTERNAL-ID` 9 digit numerik):**
+  - Menambahkan helper `_build_briva_identifiers()` untuk membentuk `partnerServiceId` (8 karakter *left-padding* spasi), `customerNo`, dan `virtualAccountNo`.
+  - `inquiry_briva_status()`: Memperbaiki endpoint cek status bayar ke **`POST /snap/v1.0/transfer-va/status`** (sebelumnya keliru ke `inquiry-va`) dan membaca **`additionalInfo.paidStatus == "Y"`**.
+  - Menambahkan fungsi baru sesuai spesifikasi BRIVA WS: `update_briva()` (`PUT /snap/v1.0/transfer-va/update-va`), `update_briva_status()` (`PUT /snap/v1.0/transfer-va/update-status`), `inquiry_briva_detail()` (`POST /snap/v1.0/transfer-va/inquiry-va`), `delete_briva()` (`DELETE /snap/v1.0/transfer-va/delete-va`), dan `get_briva_report()` (`POST /snap/v1.0/transfer-va/report` untuk rekonsiliasi H+1).
+- **Mode Sandbox Fallback Aman (`BRI_SANDBOX_FALLBACK_GENERATE`):**
+  - Hanya aktif bila **`BRI_IS_PRODUCTION=False`**, **`DEBUG=True`**, dan **`BRI_SANDBOX_FALLBACK_GENERATE=True`**; mencoba API Sandbox BRI asli terlebih dahulu, lalu menyediakan fallback QRIS/BRIVA simulasi lokal jika firewall/atribut BRI belum aktif (dijamin tidak pernah berjalan di Production).
+- **Hardening Verifikasi Webhook (`verify_bri_callback_signature`):**
+  - Mendukung `HMAC-SHA512` (dengan atau tanpa bearer token), `RSA-SHA256` (`BRI_BANK_PUBLIC_KEY_PATH`), validasi window `X-TIMESTAMP` (maks 15 menit), serta validasi opsional `additionalInfo.idApp` & `passApp` (`BRI_CALLBACK_ID_APP`, `BRI_CALLBACK_PASS_APP`).
+
+**2. Webhook Push Notification & Endpoint Admin/Simulator (`Backend/payment/views.py`, `urls.py`):**
+- **Perbaikan `BriBrivaCallbackAPIView` (`_process_briva_callback_payload`):**
+  - Membaca nominal bayar dari **`additionalInfo.paymentAmount`** (dengan fallback `paidAmount.value`) agar validasi anti-short-pay tetap berjalan.
+  - Mengutamakan lookup tagihan dari `virtualAccountNo` (di-`.strip()`) dan menyimpan `paymentRequestId` BRI ke `bri_reference_no`.
+  - Mengembalikan format response resmi Push Notification Intrabank (`responseCode: "2003400"`, `virtualAccountData` dengan `trxDateTime` & `paymentStatus: "Success"`, serta kode error `4013401`, `4003413`, `4043412`).
+- **Sinkronisasi Voucher BRIVA (`ApplyVoucherAPIView`):** Menggunakan `update_briva()` (`PUT /update-va`) terlebih dahulu jika tagihan sudah memiliki nomor BRIVA aktif, dengan fallback `create_briva()`.
+- **Routing Alias SNAP (`Backend/payment/urls.py`):** Menambahkan alias `/api/payment/snap/v1.0/transfer-va/notify-payment-intrabank/` dan `/api/payment/snap/v1.0/qr/qr-mpm-notify/`.
+- **Endpoint Admin Baru (`IsPPDBAdmin`):**
+  - `POST /api/payment/admin/briva/manage/` (`AdminBrivaManageAPIView`)
+  - `POST /api/payment/admin/briva/report/` (`AdminBrivaReportAPIView`)
+  - `POST /api/payment/admin/sandbox/simulate-callback/` (`AdminSandboxSimulateCallbackAPIView` — dikunci `403` saat Production)
+
+**3. Unit Test, Environment Template, & Frontend UI:**
+- **`Backend/.env.example`:** Menambahkan template variabel `BRI_CALLBACK_ID_APP`, `BRI_CALLBACK_PASS_APP`, `BRI_QRIS_SEND_VALIDITY_PERIOD`, dan `BRI_SANDBOX_FALLBACK_GENERATE`.
+- **`Backend/payment/tests.py`:** Menambahkan unit test untuk QRIS v1.1 Inquiry, BRIVA Status/Update/Delete/Report, Push Notification Intrabank (`2003400`, anti-short-pay `4003413`), verifikasi signature HMAC-SHA512 webhook (`4013401` vs `2003400`), simulator callback Sandbox, dan proteksi anti-simulasi pada mode Production.
+- **`Frontend/src/pages/landingpage/TagihanPembayaran.jsx` & `Frontend/src/pages/dashboard/TagihanKeuangan.jsx`:** Menambahkan tombol *Buat Ulang Nomor BRIVA* pada invoice dan menampilkan metode pembayaran dinamis (`QRIS Dinamis` vs `Virtual Account BRIVA`).
+- **`tutorial_deploy.md`:** Dibuat/diperbarui berisi daftar file termodifikasi, konfigurasi `.env` Sandbox/Production, panduan update Local & VPS Production, serta script GitHub push/pull.
+
 
 
 
