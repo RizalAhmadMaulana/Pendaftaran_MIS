@@ -689,6 +689,19 @@ def create_briva(tagihan):
             res_payload=data if isinstance(data, dict) else {"raw": response.text[:300]},
             is_success=False, error_msg=err_msg,
         )
+        # Jika VA sudah terdaftar sebelumnya di BRI (4092701 Conflict), perbarui VA yang ada via PUT update-va
+        if resp_code == '4092701' or response.status_code == 409:
+            tagihan.metode_pembayaran = 'BRIVA'
+            tagihan.briva_no = tagihan.briva_no or va_display.strip()
+            tagihan.save(update_fields=['metode_pembayaran', 'briva_no', 'updated_at'])
+            upd_res = update_briva(tagihan)
+            if upd_res.get('success'):
+                return {
+                    "success": True,
+                    "brivaNo": upd_res.get('brivaNo') or tagihan.briva_no,
+                    "trxId": upd_res.get('trxId') or trx_id,
+                    "updatedExisting": True,
+                }
         if _is_sandbox_fallback_enabled(cfg):
             return _activate_sandbox_briva(
                 tagihan, va_display, trx_id, expires_wib, payload_dict,
@@ -1020,10 +1033,13 @@ def verify_bri_callback_signature(request):
     verify_sig = os.getenv('BRI_WEBHOOK_VERIFY_SIGNATURE', 'False').strip().lower() in ('1', 'true', 'yes', 'on')
     verify_ts = os.getenv('BRI_WEBHOOK_VERIFY_TIMESTAMP', 'True').strip().lower() in ('1', 'true', 'yes', 'on')
 
+    cfg = get_bri_config_dict()
     timestamp = request.headers.get('X-TIMESTAMP', '').strip()
     signature = request.headers.get('X-SIGNATURE', '').strip()
 
-    if verify_ts and timestamp:
+    if verify_ts:
+        if not timestamp:
+            return False, "Header X-TIMESTAMP wajib disertakan."
         try:
             ts_norm = timestamp.replace('Z', '+00:00')
             parsed_dt = datetime.fromisoformat(ts_norm)
@@ -1050,45 +1066,85 @@ def verify_bri_callback_signature(request):
         if expected_pass_app and str(add_info.get('passApp') or '').strip() != expected_pass_app:
             return False, "passApp callback tidak sesuai."
 
+    if cfg.get('is_production') and not verify_sig:
+        return False, "BRI_WEBHOOK_VERIFY_SIGNATURE wajib aktif pada mode Production."
+
     if not verify_sig:
         return True, "Signature check bypassed (BRI_WEBHOOK_VERIFY_SIGNATURE=False)."
 
     if not signature or not timestamp:
         return False, "Header X-SIGNATURE atau X-TIMESTAMP tidak ditemukan."
 
-    cfg = get_bri_config_dict()
     raw_body = request.body.decode('utf-8') if request.body else '{}'
+    body_candidates = [raw_body]
+    try:
+        parsed_body = json.loads(raw_body)
+        minified_body = json.dumps(parsed_body, separators=(',', ':'))
+        if minified_body != raw_body:
+            body_candidates.append(minified_body)
+    except Exception:
+        pass
+
     auth_header = request.headers.get('Authorization', '')
     bearer_token = auth_header.replace('Bearer ', '').strip() if auth_header.startswith('Bearer ') else ''
 
-    # 1. Coba verifikasi Symmetric HMAC-SHA512 (dengan Bearer Token atau token kosong)
+    # 1. Coba verifikasi Symmetric HMAC-SHA512 (dengan Bearer Token atau token kosong, raw maupun minified JSON)
     if cfg['client_secret']:
         token_candidates = (bearer_token, '') if bearer_token else ('',)
         for token_candidate in token_candidates:
-            expected_hmac = generate_hmac_signature(
-                request.method, request.path, token_candidate, raw_body, timestamp, cfg['client_secret']
-            )
-            if hmac.compare_digest(expected_hmac, signature):
-                return True, "Verified via HMAC-SHA512."
+            for body_candidate in body_candidates:
+                expected_hmac = generate_hmac_signature(
+                    request.method, request.path, token_candidate, body_candidate, timestamp, cfg['client_secret']
+                )
+                if hmac.compare_digest(expected_hmac, signature):
+                    return True, "Verified via HMAC-SHA512."
 
     # 2. Coba verifikasi Asymmetric RSA-SHA256 menggunakan Public Key BRI
     if cfg['bank_public_key']:
         try:
             clean_pub = sanitize_pem(cfg['bank_public_key'], "PUBLIC KEY")
             pub_key = load_pem_public_key(clean_pub.encode('utf-8'))
-            body_hash = hashlib.sha256(raw_body.encode('utf-8')).hexdigest().lower()
-            candidates = [
-                f"{request.headers.get('X-CLIENT-KEY', cfg['client_id'])}|{timestamp}",
-                f"{request.method.upper()}:{request.path}:{body_hash}:{timestamp}",
-            ]
             sig_bytes = base64.b64decode(signature)
-            for candidate in candidates:
-                try:
-                    pub_key.verify(sig_bytes, candidate.encode('utf-8'), padding.PKCS1v15(), hashes.SHA256())
-                    return True, "Verified via BRI RSA Public Key."
-                except InvalidSignature:
-                    continue
+            for body_candidate in body_candidates:
+                body_hash = hashlib.sha256(body_candidate.encode('utf-8')).hexdigest().lower()
+                candidates = [
+                    f"{request.headers.get('X-CLIENT-KEY', cfg['client_id'])}|{timestamp}",
+                    f"{request.method.upper()}:{request.path}:{body_hash}:{timestamp}",
+                ]
+                for candidate in candidates:
+                    try:
+                        pub_key.verify(sig_bytes, candidate.encode('utf-8'), padding.PKCS1v15(), hashes.SHA256())
+                        return True, "Verified via BRI RSA Public Key."
+                    except InvalidSignature:
+                        continue
         except Exception as exc:
             logger.warning("Error verifikasi RSA callback BRI: %s", exc)
 
     return False, "X-SIGNATURE webhook BRI tidak valid."
+
+
+def get_bri_runtime_status():
+    """Mengembalikan ringkasan status konfigurasi BRI SNAP & keamanan tanpa membocorkan secret/private key."""
+    cfg = get_bri_config_dict()
+    verify_sig = os.getenv('BRI_WEBHOOK_VERIFY_SIGNATURE', 'False').strip().lower() in ('1', 'true', 'yes', 'on')
+    verify_ts = os.getenv('BRI_WEBHOOK_VERIFY_TIMESTAMP', 'True').strip().lower() in ('1', 'true', 'yes', 'on')
+    admin_totp_enabled = os.getenv('ADMIN_TOTP_ENABLED', 'False').strip().lower() in ('1', 'true', 'yes', 'on')
+    return {
+        "is_production": cfg['is_production'],
+        "base_url": cfg['base_url'],
+        "has_client_id": bool(cfg['client_id']),
+        "has_client_secret": bool(cfg['client_secret']),
+        "has_private_key": bool(cfg['private_key']),
+        "has_bank_public_key": bool(cfg['bank_public_key']),
+        "partner_id": cfg['partner_id'],
+        "channel_id": cfg['channel_id'],
+        "merchant_id": cfg['merchant_id'],
+        "terminal_id": cfg['terminal_id'],
+        "briva_institution_code": cfg['briva_institution_code'],
+        "briva_no": cfg['briva_no'],
+        "webhook_verify_signature": verify_sig,
+        "webhook_verify_timestamp": verify_ts,
+        "sandbox_fallback_enabled": _is_sandbox_fallback_enabled(cfg),
+        "sandbox_simulator_allowed": (not cfg['is_production']) and bool(getattr(settings, 'DEBUG', False)),
+        "admin_totp_enabled": admin_totp_enabled,
+    }

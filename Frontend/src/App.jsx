@@ -20,6 +20,7 @@ import AdminInputJadwal from './pages/admin/AdminInputJadwal';
 import AdminMonitoringJadwal from './pages/admin/AdminMonitoringJadwal';
 import AdminKeputusanSeleksi from './pages/admin/AdminKeputusanSeleksi';
 import AdminPendaftarManager from './pages/admin/AdminPendaftarManager';
+import AdminBriMonitoring from './pages/admin/AdminBriMonitoring';
 
 // Dashboard Components & Pages
 import DashboardLayout from './components/dashboard/DashboardLayout';
@@ -60,6 +61,7 @@ function App() {
             <Route path="jadwal/monitoring" element={<AdminMonitoringJadwal />} />
             <Route path="keputusan" element={<AdminKeputusanSeleksi />} />
             <Route path="pendaftar" element={<AdminPendaftarManager />} />
+            <Route path="bri" element={<AdminBriMonitoring />} />
           </Route>
 
 

@@ -338,7 +338,7 @@ export default function TagihanPembayaran() {
               </div>
               <div>
                 <h2 className="text-xs font-black uppercase tracking-wider text-emerald-300 leading-tight">
-                  PKBM MENTARI KAYAARTA
+                  YAYASAN MENTARI KARYA
                 </h2>
                 <p className="text-xs font-semibold text-emerald-100 mt-0.5">
                   Mentari Islamic School Klaten

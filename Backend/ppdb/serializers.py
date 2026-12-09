@@ -1,9 +1,12 @@
+import os
 import re
 from django.contrib.auth.password_validation import validate_password
 from django.utils import timezone
 from rest_framework import serializers
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
 from .models import Pendaftar, JadwalSeleksi, UnitPendidikan, GelombangPendaftaran
+from .totp import verify_totp_code
 
 BULAN_INDONESIA = {
     1: 'Januari', 2: 'Februari', 3: 'Maret', 4: 'April', 5: 'Mei', 6: 'Juni',
@@ -83,11 +86,31 @@ class UnitPendidikanSerializer(serializers.ModelSerializer):
         return "Pendaftaran Sedang Ditutup"
 
 
+class OtpRequiredException(Exception):
+    """Ditangkap saat Admin terverifikasi sandi tetapi belum menyertakan kode OTP 2FA."""
+
+
 class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
+    otp_code = serializers.CharField(required=False, allow_blank=True, write_only=True)
+
     def validate(self, attrs):
+        otp_code = attrs.pop('otp_code', '')
         data = super().validate(attrs)
         user = self.user
-        role = 'admin' if (user.is_staff or user.is_superuser) else 'siswa'
+        is_admin = bool(user.is_staff or user.is_superuser)
+        totp_enabled = os.getenv('ADMIN_TOTP_ENABLED', 'False').strip().lower() in ('1', 'true', 'yes', 'on')
+
+        if is_admin and totp_enabled:
+            if not str(otp_code or '').strip():
+                raise OtpRequiredException('Verifikasi 2FA diperlukan. Masukkan kode OTP Authenticator (6 digit).')
+            totp_secret = os.getenv('ADMIN_TOTP_SECRET', '').strip()
+            if not totp_secret or not verify_totp_code(totp_secret, otp_code):
+                raise AuthenticationFailed('Kode OTP Authenticator tidak valid atau sudah kedaluwarsa.')
+            data['mfa_verified'] = True
+        else:
+            data['mfa_verified'] = False
+
+        role = 'admin' if is_admin else 'siswa'
         data['role'] = role
         data['username'] = user.username
         data['name'] = user.first_name if user.first_name else user.username

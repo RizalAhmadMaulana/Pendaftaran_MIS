@@ -11,6 +11,7 @@ from .views import (
     AdminPaymentLogsAPIView,
     AdminBrivaManageAPIView,
     AdminBrivaReportAPIView,
+    AdminBriConfigStatusAPIView,
     AdminSandboxSimulateCallbackAPIView,
 )
 
@@ -30,6 +31,7 @@ urlpatterns = [
     path('snap/v1.0/qr/qr-mpm-notify/', BriQrisCallbackAPIView.as_view(), name='bri_snap_qris_notify'),
 
     # Admin Audit Log, Rekonsiliasi & Manajemen BRIVA + Simulasi Sandbox
+    path('admin/status/', AdminBriConfigStatusAPIView.as_view(), name='payment_admin_status'),
     path('admin/logs/', AdminPaymentLogsAPIView.as_view(), name='payment_admin_logs'),
     path('admin/briva/manage/', AdminBrivaManageAPIView.as_view(), name='payment_admin_briva_manage'),
     path('admin/briva/report/', AdminBrivaReportAPIView.as_view(), name='payment_admin_briva_report'),

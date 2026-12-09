@@ -385,3 +385,81 @@ class BriPaymentAndSecurityTests(TestCase):
         self.assertEqual(res.status_code, 200)
         allowed = res.headers.get("Access-Control-Allow-Headers", "").lower()
         self.assertIn("x-invoice-token", allowed)
+
+    @patch.dict("os.environ", {
+        "BRI_WEBHOOK_VERIFY_SIGNATURE": "False",
+        "BRI_WEBHOOK_VERIFY_TIMESTAMP": "True",
+    })
+    def test_webhook_rejects_missing_timestamp_when_enabled(self):
+        res = self.client.post(
+            "/api/payment/bri/callback/briva/",
+            {"virtualAccountNo": self.tagihan.briva_no, "additionalInfo": {"paymentAmount": "350445"}},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(res.data.get("responseCode"), "4013401")
+        self.tagihan.refresh_from_db()
+        self.assertEqual(self.tagihan.status, "UNPAID")
+
+    @patch.dict("os.environ", {
+        "BRI_IS_PRODUCTION": "True",
+        "BRI_WEBHOOK_VERIFY_SIGNATURE": "False",
+        "BRI_WEBHOOK_VERIFY_TIMESTAMP": "False",
+    })
+    def test_webhook_rejects_unverified_signature_in_production(self):
+        res = self.client.post(
+            "/api/payment/bri/callback/briva/",
+            {"virtualAccountNo": self.tagihan.briva_no, "additionalInfo": {"paymentAmount": "350445"}},
+            format="json",
+        )
+        self.assertEqual(res.status_code, 401)
+        self.assertEqual(res.data.get("responseCode"), "4013401")
+
+    @patch("payment.bri_api.get_b2b_snap_token", return_value="dummy_token")
+    @patch("payment.bri_api.requests.request")
+    @patch.dict("os.environ", {
+        "BRI_CLIENT_SECRET": "test_secret_12345",
+        "BRI_BRIVA_INSTITUTION_CODE": "77777",
+        "BRI_BRIVA_NO": "77777",
+    })
+    def test_create_briva_conflict_409_falls_back_to_update_va(self, mock_request, _mock_token):
+        conflict_res = MagicMock(status_code=409, content=b'{"responseCode":"4092701"}', text="Conflict")
+        conflict_res.json.return_value = {"responseCode": "4092701", "responseMessage": "Conflict"}
+
+        update_res = MagicMock(status_code=200, content=b'{"responseCode":"2002800"}', text="Successful")
+        update_res.json.return_value = {"responseCode": "2002800", "responseMessage": "Successful"}
+
+        mock_request.side_effect = [conflict_res, update_res]
+        res = create_briva(self.tagihan)
+        self.assertTrue(res.get("success"))
+        self.assertTrue(res.get("updatedExisting"))
+        self.assertEqual(mock_request.call_count, 2)
+        self.assertEqual(mock_request.call_args_list[1][0][0], "PUT")
+        self.assertTrue(mock_request.call_args_list[1][0][1].endswith("/snap/v1.0/transfer-va/update-va"))
+
+    @patch("payment.views.update_briva", return_value={"success": True, "brivaNo": "77777000000888111"})
+    @patch("payment.views.create_briva")
+    def test_regenerate_existing_briva_prefers_update_va(self, mock_create, mock_update):
+        res = self.client.post(
+            f"/api/payment/regenerate/{self.pendaftar.no_registrasi}/",
+            {"metode": "BRIVA"},
+            format="json",
+            HTTP_X_INVOICE_TOKEN=str(self.tagihan.access_token),
+        )
+        self.assertEqual(res.status_code, 200)
+        mock_update.assert_called_once()
+        mock_create.assert_not_called()
+
+    def test_admin_bri_config_status_endpoint_rbac_and_no_secret_leak(self):
+        res_siswa = self.client.get("/api/payment/admin/status/")
+        self.assertEqual(res_siswa.status_code, 401)
+
+        self.client.force_authenticate(user=self.siswa_user)
+        self.assertEqual(self.client.get("/api/payment/admin/status/").status_code, 403)
+
+        self.client.force_authenticate(user=self.admin_user)
+        res_admin = self.client.get("/api/payment/admin/status/")
+        self.assertEqual(res_admin.status_code, 200)
+        self.assertNotIn("client_secret", res_admin.data)
+        self.assertNotIn("private_key", res_admin.data)
+        self.assertIn("webhook_verify_signature", res_admin.data)

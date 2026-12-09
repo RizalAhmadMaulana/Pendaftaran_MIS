@@ -11,7 +11,8 @@ import {
   FaUserCheck,
   FaChevronDown,
   FaPlusCircle,
-  FaCalendarCheck
+  FaCalendarCheck,
+  FaUniversity
 } from 'react-icons/fa';
 
 export default function AdminSidebar({ isCollapsed, isMobileOpen, setIsMobileOpen }) {
@@ -235,6 +236,23 @@ export default function AdminSidebar({ isCollapsed, isMobileOpen, setIsMobileOpe
             >
               <FaUsers className="text-lg shrink-0 group-hover:scale-110 transition-transform" />
               {!isCollapsed && <span className="truncate">Data Pendaftar</span>}
+            </NavLink>
+
+            {/* Menu 6: BRI API & Rekonsiliasi */}
+            <NavLink
+              to="/admin-portal/bri"
+              onClick={() => setIsMobileOpen(false)}
+              title={isCollapsed ? 'BRI API & Rekonsiliasi' : undefined}
+              className={({ isActive }) =>
+                `flex items-center gap-3.5 px-3.5 py-3 rounded-xl text-sm font-semibold transition-all duration-200 group ${
+                  isActive
+                    ? 'bg-secondary text-primary font-bold shadow-md shadow-emerald-950/20'
+                    : 'text-white/80 hover:text-white hover:bg-white/10'
+                } ${isCollapsed ? 'justify-center px-0' : ''}`
+              }
+            >
+              <FaUniversity className="text-lg shrink-0 group-hover:scale-110 transition-transform" />
+              {!isCollapsed && <span className="truncate">BRI API & Rekonsiliasi</span>}
             </NavLink>
           </nav>
         </div>

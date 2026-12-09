@@ -1,5 +1,6 @@
 import hmac
 import logging
+from datetime import timedelta
 
 from django.conf import settings
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -19,6 +20,7 @@ from .bri_api import (
     generate_partner_reference_no,
     generate_qris_dynamic,
     get_bri_config_dict,
+    get_bri_runtime_status,
     get_briva_report,
     get_snap_timestamp,
     inquiry_briva_detail,
@@ -137,7 +139,12 @@ class RegeneratePaymentAPIView(APIView):
 
         metode = str(request.data.get('metode') or 'QRIS').strip().upper()
         if metode == 'BRIVA':
-            res = create_briva(tagihan)
+            if tagihan.briva_no:
+                res = update_briva(tagihan)
+                if not res.get('success'):
+                    res = create_briva(tagihan)
+            else:
+                res = create_briva(tagihan)
         else:
             res = generate_qris_dynamic(tagihan)
 
@@ -540,12 +547,13 @@ class AdminBrivaManageAPIView(APIView):
 class AdminBrivaReportAPIView(APIView):
     """
     Endpoint Admin untuk mengambil laporan transaksi BRIVA dari BRI SNAP (`/snap/v1.0/transfer-va/report`)
-    guna kebutuhan rekonsiliasi keuangan H+1.
+    guna kebutuhan rekonsiliasi keuangan H+1 (default tanggal H-1 sesuai ketentuan BRI >= 24 jam).
     """
     permission_classes = [IsPPDBAdmin]
 
     def post(self, request):
-        start_date = str(request.data.get('startDate') or timezone.localdate().isoformat()).strip()
+        default_h1 = (timezone.localdate() - timedelta(days=1)).isoformat()
+        start_date = str(request.data.get('startDate') or default_h1).strip()
         start_time = str(request.data.get('startTime') or '00:00:00+07:00').strip()
         end_time = str(request.data.get('endTime') or '23:59:59+07:00').strip()
         customer_code = request.data.get('customerCode')
@@ -560,6 +568,16 @@ class AdminBrivaReportAPIView(APIView):
         )
         http_code = status.HTTP_200_OK if res.get('success') else status.HTTP_502_BAD_GATEWAY
         return Response(res, status=http_code)
+
+
+class AdminBriConfigStatusAPIView(APIView):
+    """
+    Endpoint Admin untuk memantau status kesiapan konfigurasi BRI SNAP & keamanan tanpa secret.
+    """
+    permission_classes = [IsPPDBAdmin]
+
+    def get(self, request):
+        return Response(get_bri_runtime_status(), status=status.HTTP_200_OK)
 
 
 class AdminSandboxSimulateCallbackAPIView(APIView):

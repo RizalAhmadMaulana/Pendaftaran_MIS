@@ -1429,6 +1429,41 @@ Menyelaraskan 100% implementasi kode `Pendaftaran_MIS` dengan spesifikasi resmi 
 - **`Frontend/src/pages/landingpage/TagihanPembayaran.jsx` & `Frontend/src/pages/dashboard/TagihanKeuangan.jsx`:** Menambahkan tombol *Buat Ulang Nomor BRIVA* pada invoice dan menampilkan metode pembayaran dinamis (`QRIS Dinamis` vs `Virtual Account BRIVA`).
 - **`tutorial_deploy.md`:** Dibuat/diperbarui berisi daftar file termodifikasi, konfigurasi `.env` Sandbox/Production, panduan update Local & VPS Production, serta script GitHub push/pull.
 
+---
+
+### Session 47 - 9 Desember 2026 (Peningkatan Kepatuhan BRIAPI SNAP BI: Security Hardening Webhook, Anti-409 BRIVA, Konsol Rekonsiliasi Admin, 2FA TOTP Admin, & Privacy Notice PDP)
+
+**Latar Belakang & Tujuan:**
+Menindaklanjuti audit kesesuaian kode `Pendaftaran_MIS` terhadap seluruh persyaratan teknis BRIAPI SNAP BI maupun persyaratan keamanan/tata kelola (`TPRA IS2 MFA`, `TPPA Privacy Notice`, dan `Dokumen Prosedur Rekonsiliasi H+1`), sehingga sistem siap diuji pada tahap Sandbox/UAT dan aman menuju Production.
+
+**1. Hardening Backend & Keandalan BRIVA/QRIS (`Backend/payment/`, `Backend/ppdb/`, `Backend/core/`):**
+- **`Backend/payment/bri_api.py`:**
+  - `verify_bri_callback_signature()`: Mewajibkan header `X-TIMESTAMP` saat `BRI_WEBHOOK_VERIFY_TIMESTAMP=True` (tidak lagi lolos jika header kosong), mewajibkan `BRI_WEBHOOK_VERIFY_SIGNATURE=True` secara otomatis ketika `BRI_IS_PRODUCTION=True`, serta mendukung pencocokan signature HMAC-SHA512 dan RSA-SHA256 atas *raw body* maupun *minified JSON*.
+  - `create_briva()`: Menangani respons `4092701 Conflict` (VA sudah terdaftar) dengan fallback otomatis ke `update_briva()` (`PUT /snap/v1.0/transfer-va/update-va`).
+  - `get_bri_runtime_status()`: Helper aman untuk menampilkan status kesiapan konfigurasi BRI & keamanan tanpa membocorkan `client_secret` atau `private_key`.
+- **`Backend/payment/views.py` & `urls.py`:**
+  - `RegeneratePaymentAPIView`: Jika `metode == 'BRIVA'` dan tagihan sudah memiliki `briva_no`, sistem memanggil `update_briva()` terlebih dahulu (fallback ke `create_briva()` bila VA belum/tidak aktif di BRI) untuk mencegah error `409 Conflict`.
+  - `AdminBrivaReportAPIView`: Mengubah default tanggal laporan BRIVA (`Get Report`) menjadi `H-1` sesuai ketentuan BRI (`>= 24 jam` dari waktu transaksi).
+  - Menambahkan `AdminBriConfigStatusAPIView` (`GET /api/payment/admin/status/`) khusus `IsPPDBAdmin`.
+- **`Backend/ppdb/totp.py` (Baru), `ppdb/serializers.py`, & `ppdb/views.py`:**
+  - Menambahkan implementasi **2FA / MFA TOTP RFC 6238** berbasis standard library Python (`hmac`/`hashlib`/`base64`) khusus login Admin (`is_staff`/`is_superuser`) yang dikontrol melalui `.env` (`ADMIN_TOTP_ENABLED` & `ADMIN_TOTP_SECRET`), mendukung persyaratan **TPRA `IS2`** tanpa menambah dependensi eksternal maupun migrasi database.
+- **`Backend/core/settings.py` & `Backend/.env.example`:**
+  - Menambahkan dukungan opsional `REDIS_URL` pada `CACHES`, konfigurasi `EMAIL_HOST`/`EMAIL_BACKEND` untuk `MAILERS` production (mengatasi peringatan `mail.E001`), serta `SECURE_HSTS_PRELOAD` (mengatasi `security.W021`).
+
+**2. Konsol Rekonsiliasi BRI di Frontend Admin, Privacy Notice UU PDP, & Perbaikan UI (`Frontend/src/`):**
+- **`Frontend/src/pages/admin/AdminBriMonitoring.jsx` (Baru), `App.jsx`, & `AdminSidebar.jsx`:**
+  - Menambahkan menu dan halaman **BRI API & Rekonsiliasi** (`/admin-portal/bri`) berisi ringkasan status konfigurasi BRI SNAP & keamanan 2FA, **Audit Log Transaksi (`PaymentTransactionLog`)**, **Laporan Rekonsiliasi H+1 (`Get Report BRIVA`)**, **Manajemen BRIVA WS** (`status`, `inquiry`, `update`, `update_status`, `delete`), serta **Simulator Push Notification** (khusus Sandbox + `DEBUG=True`).
+- **`Frontend/src/pages/landingpage/LoginPeserta.jsx`:**
+  - Mendukung alur input **Kode OTP Authenticator (6 digit)** otomatis saat Admin login dengan `ADMIN_TOTP_ENABLED=True`, serta menyelaraskan identitas lembaga ke `YAYASAN MENTARI KARYA`.
+- **`Frontend/src/pages/landingpage/FormDaftarAwal.jsx`:**
+  - Menambahkan komponen **Pemberitahuan Privasi & Pelindungan Data Pribadi (UU PDP)** sesuai persyaratan **TPPA No. 3 (`3a–3g`)** pada footer formulir pendaftaran, serta menyelaraskan kop ke `YAYASAN MENTARI KARYA / MENTARI ISLAMIC SCHOOL KLATEN`.
+- **`Frontend/src/pages/dashboard/TagihanKeuangan.jsx` & `Frontend/src/pages/landingpage/TagihanPembayaran.jsx`:**
+  - Memperbaiki tanggal transaksi pada tabel & kwitansi agar memprioritaskan `tagihan.paid_at`, menampilkan referensi transaksi BRI (`bri_reference_no`/`partner_reference_no`), dan menyelaraskan kop ke `YAYASAN MENTARI KARYA`.
+
+**3. Unit Test & Dokumentasi Deploy (`Backend/payment/tests.py`, `Backend/ppdb/tests.py`, `tutorial_deploy.md`):**
+- Menambahkan 6 unit test baru di `payment/tests.py` dan `ppdb/tests.py` (penolakan webhook tanpa `X-TIMESTAMP`, penolakan signature nonaktif di Production, fallback `409 Conflict` → `update-va`, `regenerate` BRIVA existing, RBAC + zero-secret-leak pada `/api/payment/admin/status/`, dan penegakan 2FA TOTP login Admin).
+- Mereset dan memperbarui `tutorial_deploy.md` dengan daftar file terbaru, script Git push lokal, serta panduan penerapan dan pengujian di Local & VPS Production.
+
 
 
 

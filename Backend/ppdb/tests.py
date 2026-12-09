@@ -1,4 +1,5 @@
 from datetime import date, timedelta
+from unittest.mock import patch
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -6,6 +7,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from .models import GelombangPendaftaran, Pendaftar, UnitPendidikan
+from .totp import generate_totp_code, generate_totp_secret
 from .validators import validate_uploaded_document
 
 
@@ -60,3 +62,45 @@ class PpdbSecurityAndRegistrationTests(TestCase):
 
         valid_pdf = SimpleUploadedFile("akta.pdf", b"%PDF-1.4\n%test", content_type="application/pdf")
         validate_uploaded_document(valid_pdf)
+
+    def test_admin_totp_mfa_login_enforcement(self):
+        secret = generate_totp_secret()
+        with patch.dict("os.environ", {"ADMIN_TOTP_ENABLED": "True", "ADMIN_TOTP_SECRET": secret}):
+            # 1. Admin tanpa OTP ditolak dan diminta OTP (tidak mengeluarkan token JWT)
+            res_no_otp = self.client.post(
+                "/api/login/",
+                {"username": "admin_test", "password": "AdminPassword123"},
+                format="json",
+            )
+            self.assertEqual(res_no_otp.status_code, 401)
+            self.assertTrue(res_no_otp.data.get("requires_otp"))
+            self.assertNotIn("access", res_no_otp.data)
+
+            # 2. Admin dengan OTP salah ditolak
+            res_bad_otp = self.client.post(
+                "/api/login/",
+                {"username": "admin_test", "password": "AdminPassword123", "otp_code": "000000"},
+                format="json",
+            )
+            self.assertEqual(res_bad_otp.status_code, 401)
+            self.assertNotIn("access", res_bad_otp.data)
+
+            # 3. Admin dengan OTP valid berhasil login dengan mfa_verified=True
+            valid_otp = generate_totp_code(secret)
+            res_ok = self.client.post(
+                "/api/login/",
+                {"username": "admin_test", "password": "AdminPassword123", "otp_code": valid_otp},
+                format="json",
+            )
+            self.assertEqual(res_ok.status_code, 200)
+            self.assertIn("access", res_ok.data)
+            self.assertTrue(res_ok.data.get("mfa_verified"))
+
+            # 4. Login siswa tetap berjalan tanpa OTP
+            res_siswa = self.client.post(
+                "/api/login/",
+                {"username": "MIS-2026-111222", "password": "Password123"},
+                format="json",
+            )
+            self.assertEqual(res_siswa.status_code, 200)
+            self.assertIn("access", res_siswa.data)

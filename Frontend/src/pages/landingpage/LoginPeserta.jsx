@@ -30,11 +30,14 @@ export default function LoginPeserta({ defaultTab: propDefaultTab }) {
     }
   }, [searchParams, location.pathname]);
 
-  // Form State Login
+  // Form State Login & Opsional 2FA OTP Admin
   const [loginForm, setLoginForm] = useState({
     identifier: '',
     password: '',
+    otpCode: '',
   });
+  const [requiresOtp, setRequiresOtp] = useState(false);
+  const [loginError, setLoginError] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
   // Form State Cek Status
@@ -57,17 +60,27 @@ export default function LoginPeserta({ defaultTab: propDefaultTab }) {
 
   const handleLoginSubmit = async (e) => {
     e.preventDefault();
+    setLoginError('');
     try {
+      const payload = {
+        username: loginForm.identifier,
+        password: loginForm.password,
+      };
+      if (requiresOtp && loginForm.otpCode.trim()) {
+        payload.otp_code = loginForm.otpCode.trim();
+      }
       const response = await fetch(`${getBaseApiUrl()}/login/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          username: loginForm.identifier,
-          password: loginForm.password
-        })
+        body: JSON.stringify(payload),
       });
-      const data = await response.json();
-      if (response.ok) {
+      const data = await response.json().catch(() => ({}));
+      if (data.requires_otp) {
+        setRequiresOtp(true);
+        setLoginError(data.detail || 'Masukkan kode OTP 6 digit dari aplikasi Authenticator Anda.');
+        return;
+      }
+      if (response.ok && data.access) {
         localStorage.setItem('access_token', data.access);
         localStorage.setItem('refresh_token', data.refresh);
         localStorage.setItem('user_role', data.role || 'siswa');
@@ -78,10 +91,10 @@ export default function LoginPeserta({ defaultTab: propDefaultTab }) {
           navigate('/dashboard');
         }
       } else {
-        alert('Nomor Registrasi atau Password salah!');
+        setLoginError(data.detail || 'Nomor Registrasi/Username, Password, atau OTP salah!');
       }
     } catch (error) {
-      alert('Koneksi ke server gagal.');
+      setLoginError('Koneksi ke server gagal.');
     }
   };
 
@@ -164,7 +177,7 @@ export default function LoginPeserta({ defaultTab: propDefaultTab }) {
               </div>
               <div>
                 <h2 className="text-xs font-black uppercase tracking-wider text-emerald-300 leading-tight">
-                  PKBM MENTARI KAYAARTA
+                  YAYASAN MENTARI KARYA
                 </h2>
                 <p className="text-[11px] font-semibold text-emerald-100">
                   Mentari Islamic School Klaten
@@ -321,12 +334,38 @@ export default function LoginPeserta({ defaultTab: propDefaultTab }) {
                     </div>
                   </div>
 
+                  {/* Input OTP 2FA jika Admin memerlukan TOTP */}
+                  {requiresOtp && (
+                    <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 space-y-2">
+                      <label className="block text-xs font-bold text-emerald-950">
+                        Kode OTP Authenticator (2FA Admin) <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={loginForm.otpCode}
+                        onChange={(e) => setLoginForm({ ...loginForm, otpCode: e.target.value })}
+                        required
+                        autoFocus
+                        placeholder="Masukkan 6 digit kode OTP"
+                        className="w-full bg-white border border-emerald-300 rounded-xl px-3.5 py-2.5 text-sm font-mono tracking-widest text-center text-gray-900 focus:border-emerald-600 outline-none"
+                      />
+                    </div>
+                  )}
+
+                  {loginError && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900">
+                      {loginError}
+                    </div>
+                  )}
+
                   {/* Submit Button */}
                   <button
                     type="submit"
                     className="w-full bg-gradient-to-r from-emerald-600 via-primary to-emerald-700 hover:from-emerald-700 hover:to-emerald-800 text-white py-3.5 rounded-xl font-bold text-sm shadow-md shadow-emerald-900/15 hover:shadow-lg transition-all cursor-pointer mt-4"
                   >
-                    Masuk ke Portal
+                    {requiresOtp ? 'Verifikasi OTP & Masuk' : 'Masuk ke Portal'}
                   </button>
                 </form>
               </div>

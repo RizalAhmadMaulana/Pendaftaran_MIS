@@ -24,6 +24,7 @@ export default function FormDaftarAwal() {
   const unitName = unitNames[currentUnitId] || 'Unit Pendidikan MIS';
 
   const [showSuccessModal, setShowSuccessModal] = useState(false);
+  const [showPrivacyNotice, setShowPrivacyNotice] = useState(false);
   const [generatedRegNo, setGeneratedRegNo] = useState('');
   const [generatedInvoiceToken, setGeneratedInvoiceToken] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -283,10 +284,10 @@ export default function FormDaftarAwal() {
                 </div>
                 <div>
                   <p className="text-[11px] font-bold tracking-widest uppercase text-emerald-300">
-                    YAYASAN MENTARI KAYAARTA
+                    YAYASAN MENTARI KARYA
                   </p>
                   <h1 className="text-xl sm:text-2xl font-black text-white leading-tight">
-                    PKBM MENTARI KAYAARTA KLATEN
+                    MENTARI ISLAMIC SCHOOL KLATEN
                   </h1>
                   <p className="text-xs text-emerald-200 mt-0.5 flex items-center gap-1.5">
                     <FaMapMarkerAlt className="text-secondary text-xs shrink-0" />
@@ -1401,9 +1402,39 @@ export default function FormDaftarAwal() {
             </div>
 
             {/* ==============================================================
-                FOOTER CARD: PERNYATAAN & TOMBOL SUBMIT (CENTERED & LINKS)
+                FOOTER CARD: PERNYATAAN, PRIVASI PDP & TOMBOL SUBMIT
                 ============================================================== */}
-            <div className="pt-6 border-t border-gray-100 space-y-6">
+            <div className="pt-6 border-t border-gray-100 space-y-5">
+              {/* External Privacy Notice Ringkas + Toggle Detail (TPPA UU PDP) */}
+              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 text-xs text-slate-700 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-extrabold text-emerald-950 flex items-center gap-1.5">
+                    <FaInfoCircle className="text-emerald-600" />
+                    Pemberitahuan Privasi & Pelindungan Data Pribadi (UU PDP)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowPrivacyNotice((prev) => !prev)}
+                    className="text-emerald-800 hover:text-emerald-950 font-bold underline cursor-pointer"
+                  >
+                    {showPrivacyNotice ? 'Sembunyikan Rincian' : 'Baca Kebijakan Privasi'}
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-600 leading-relaxed">
+                  Data yang Anda kirimkan diproses oleh <strong>Yayasan Mentari Karya (Mentari Islamic School)</strong> untuk keperluan seleksi PPDB dan pembuatan tagihan resmi melalui layanan pembayaran <strong>BRIAPI (PT Bank Rakyat Indonesia (Persero) Tbk)</strong>.
+                </p>
+                {showPrivacyNotice && (
+                  <div className="pt-2 border-t border-slate-200 space-y-1.5 text-[11px] text-slate-600 leading-relaxed">
+                    <p><strong>1. Pengendali Data & Kontak Privasi:</strong> Yayasan Mentari Karya — Panitia PPDB (Email: <span className="font-mono">admin@cyberschool.sch.id</span>).</p>
+                    <p><strong>2. Tujuan & Dasar Pemrosesan:</strong> Verifikasi identitas calon peserta didik, administrasi akademik, serta pemrosesan pembayaran biaya pendaftaran via BRIVA / QRIS.</p>
+                    <p><strong>3. Kategori Data:</strong> Identitas siswa (Nama, NIK, Tanggal Lahir, Alamat, No. HP Wali), data orang tua, serta berkas unggahan (Akta, KK, Ijazah, Rapor, Foto).</p>
+                    <p><strong>4. Pembagian Data ke Pihak Pemroses Pembayaran:</strong> Informasi referensi transaksi dan nama tagihan dikirimkan secara terenkripsi (HTTPS/SNAP BI) ke PT Bank Rakyat Indonesia (Persero) Tbk untuk menerbitkan kode QRIS/BRIVA.</p>
+                    <p><strong>5. Keamanan & Retensi:</strong> Data dilindungi enkripsi TLS, pembatasan akses berbasis peran (RBAC), token invoice unik, dan disimpan selama masa pendidikan/arsip resmi Yayasan.</p>
+                    <p><strong>6. Hak Subjek Data:</strong> Wali/peserta berhak meminta akses, koreksi, atau penghapusan data melalui kontak resmi panitia PPDB.</p>
+                  </div>
+                )}
+              </div>
+
               <label className="flex items-start gap-3 cursor-pointer p-4 bg-emerald-50/60 rounded-2xl border border-emerald-200/90 hover:bg-emerald-50 transition-colors">
                 <input
                   type="checkbox"
@@ -1414,7 +1445,7 @@ export default function FormDaftarAwal() {
                   className="mt-0.5 w-4 h-4 accent-emerald-700 rounded cursor-pointer shrink-0"
                 />
                 <span className="text-xs sm:text-sm text-gray-700 leading-relaxed">
-                  <strong>Pernyataan:</strong> Saya menyatakan bahwa seluruh data yang diisikan pada formulir pendaftaran ini (Bagian A, B, C, dan D) adalah benar, jelas, dan dapat dipertanggungjawabkan sesuai dokumen resmi.
+                  <strong>Pernyataan & Persetujuan:</strong> Saya menyatakan bahwa seluruh data yang diisikan pada formulir pendaftaran ini (Bagian A, B, C, dan D) adalah benar, jelas, serta menyetujui pemrosesan data dan pembuatan tagihan pembayaran resmi sesuai Pemberitahuan Privasi di atas.
                 </span>
               </label>
 
@@ -1484,7 +1515,7 @@ export default function FormDaftarAwal() {
               </h3>
 
               <p className="text-xs text-gray-600 mb-5 leading-relaxed">
-                Data pendaftaran calon peserta didik telah tersimpan di sistem PPDB PKBM Mentari Kayaarta Klaten. Silakan lanjutkan ke pembayaran tagihan pendaftaran.
+                Data pendaftaran calon peserta didik telah tersimpan di sistem PPDB Yayasan Mentari Karya (Mentari Islamic School Klaten). Silakan lanjutkan ke pembayaran tagihan pendaftaran.
               </p>
 
               {/* Ringkasan */}

@@ -106,14 +106,15 @@ export default function TagihanKeuangan() {
   const noKwitansi = `KW-MIS-${dataSiswa.no_registrasi?.replace('MIS-', '') || '2026-001'}`;
   const buktiUrl = tagihan?.bukti_pembayaran;
 
-  // Tanggal Transaksi
-  const tglBayar = dataSiswa.created_at
-    ? new Date(dataSiswa.created_at).toLocaleDateString('id-ID', {
+  // Tanggal Transaksi (prioritaskan paid_at aktual dari BRI SNAP, fallback ke created_at)
+  const rawPaymentDate = tagihan?.paid_at || dataSiswa.created_at;
+  const tglBayar = rawPaymentDate
+    ? new Date(rawPaymentDate).toLocaleDateString('id-ID', {
         day: 'numeric',
         month: 'long',
         year: 'numeric'
       })
-    : '12 Oktober 2026';
+    : '-';
 
   return (
     <div className="space-y-6">
@@ -229,9 +230,16 @@ export default function TagihanKeuangan() {
                   </span>
                 </td>
                 <td className="py-4 px-4 text-xs font-semibold text-slate-700">
-                  {tagihan?.metode_pembayaran === 'BRIVA'
-                    ? 'Virtual Account BRIVA (BRI SNAP)'
-                    : 'QRIS Dinamis (BRI SNAP)'}
+                  <span>
+                    {tagihan?.metode_pembayaran === 'BRIVA'
+                      ? 'Virtual Account BRIVA (BRI SNAP)'
+                      : 'QRIS Dinamis (BRI SNAP)'}
+                  </span>
+                  {(tagihan?.bri_reference_no || tagihan?.partner_reference_no) && (
+                    <span className="block text-[10px] font-mono text-slate-500 mt-0.5">
+                      Ref: {tagihan.bri_reference_no || tagihan.partner_reference_no}
+                    </span>
+                  )}
                 </td>
                 <td className="py-4 px-4 text-xs font-medium text-slate-600">
                   {tglBayar}
@@ -387,10 +395,10 @@ export default function TagihanKeuangan() {
               <div className="border-b-2 border-slate-900 pb-4 flex items-center justify-between">
                 <div>
                   <h2 className="text-lg font-black uppercase tracking-tight text-slate-900">
-                    PKBM MENTARI KAYAARTA KLATEN
+                    YAYASAN MENTARI KARYA
                   </h2>
                   <p className="text-xs font-bold text-slate-700">
-                    PANITIA PENERIMAAN SANTRI BARU (PPDB) 2026/2027
+                    MENTARI ISLAMIC SCHOOL KLATEN — PANITIA PPDB 2026/2027
                   </p>
                   <p className="text-[11px] text-slate-500">
                     Komplek Masjid Al Mahabbah Lembu, Jimus, Polanharjo, Klaten 57474

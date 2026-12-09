@@ -29,6 +29,7 @@ from .serializers import (
     GelombangPendaftaranSerializer,
     CustomTokenObtainPairSerializer,
     ChangePasswordSerializer,
+    OtpRequiredException,
 )
 
 security_logger = logging.getLogger('security')
@@ -38,6 +39,15 @@ class CustomTokenObtainPairView(TokenObtainPairView):
     serializer_class = CustomTokenObtainPairSerializer
     permission_classes = [permissions.AllowAny]
     throttle_classes = [LoginRateThrottle]
+
+    def post(self, request, *args, **kwargs):
+        try:
+            return super().post(request, *args, **kwargs)
+        except OtpRequiredException as exc:
+            return Response(
+                {"requires_otp": True, "detail": str(exc)},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
 
 
 class ChangePasswordAPIView(APIView):
