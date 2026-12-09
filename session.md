@@ -1412,6 +1412,7 @@ Menyelaraskan 100% implementasi kode `Pendaftaran_MIS` dengan spesifikasi resmi 
 
 **2. Webhook Push Notification & Endpoint Admin/Simulator (`Backend/payment/views.py`, `urls.py`):**
 - **Perbaikan `BriBrivaCallbackAPIView` (`_process_briva_callback_payload`):**
+  - Menambahkan `authentication_classes = []` pada `BriQrisCallbackAPIView` dan `BriBrivaCallbackAPIView` agar header `Authorization: Bearer <Token BRI>` tidak dicegat oleh global `JWTAuthentication` DRF.
   - Membaca nominal bayar dari **`additionalInfo.paymentAmount`** (dengan fallback `paidAmount.value`) agar validasi anti-short-pay tetap berjalan.
   - Mengutamakan lookup tagihan dari `virtualAccountNo` (di-`.strip()`) dan menyimpan `paymentRequestId` BRI ke `bri_reference_no`.
   - Mengembalikan format response resmi Push Notification Intrabank (`responseCode: "2003400"`, `virtualAccountData` dengan `trxDateTime` & `paymentStatus: "Success"`, serta kode error `4013401`, `4003413`, `4043412`).

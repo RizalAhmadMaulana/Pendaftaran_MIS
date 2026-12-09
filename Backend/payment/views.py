@@ -437,7 +437,9 @@ class BriQrisCallbackAPIView(APIView):
     """
     Webhook Notification Pembayaran QRIS MPM dari BRI SNAP (`/api/payment/bri/callback/qris/`).
     Memverifikasi signature, mengecek partnerReferenceNo + nominal, lalu melunaskan tagihan secara idempoten.
+    `authentication_classes = []` wajib agar header `Authorization: Bearer <token BRI>` tidak ditolak oleh SimpleJWT.
     """
+    authentication_classes = []
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
@@ -461,7 +463,9 @@ class BriBrivaCallbackAPIView(APIView):
     """
     Webhook Push Notification Pembayaran BRIVA (Intrabank) dari BRI SNAP
     (`/api/payment/bri/callback/briva/` & `/api/payment/snap/v1.0/transfer-va/notify-payment-intrabank/`).
+    `authentication_classes = []` wajib agar header `Authorization: Bearer <token BRI>` tidak ditolak oleh SimpleJWT.
     """
+    authentication_classes = []
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
