@@ -194,25 +194,35 @@ DATA_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 FILE_UPLOAD_MAX_MEMORY_SIZE = 5 * 1024 * 1024
 
 
-# Email
-EMAIL_HOST = os.getenv('EMAIL_HOST', '').strip()
-DEFAULT_MAIL_BACKEND = (
+# Email (Django 6.1 MAILERS — gunakan variabel lokal lowercase agar tidak bentrok dengan setting EMAIL_* lama)
+_email_host = os.getenv('EMAIL_HOST', '').strip()
+_default_mail_backend = (
     'django.core.mail.backends.smtp.EmailBackend'
-    if (not DEBUG and EMAIL_HOST)
+    if (not DEBUG and _email_host)
     else 'django.core.mail.backends.console.EmailBackend'
 )
-EMAIL_BACKEND = os.getenv('EMAIL_BACKEND', DEFAULT_MAIL_BACKEND).strip()
-EMAIL_PORT = int(os.getenv('EMAIL_PORT', '587'))
-EMAIL_USE_TLS = _env_bool('EMAIL_USE_TLS', default=True)
-EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '').strip()
-EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '').strip()
+_email_backend = os.getenv('EMAIL_BACKEND', _default_mail_backend).strip()
 DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'noreply@mentariku.org').strip()
 
-MAILERS = {
-    'default': {
-        'BACKEND': EMAIL_BACKEND,
-    },
-}
+if _email_backend == 'django.core.mail.backends.smtp.EmailBackend':
+    MAILERS = {
+        'default': {
+            'BACKEND': _email_backend,
+            'OPTIONS': {
+                'host': _email_host,
+                'port': int(os.getenv('EMAIL_PORT', '587')),
+                'username': os.getenv('EMAIL_HOST_USER', '').strip(),
+                'password': os.getenv('EMAIL_HOST_PASSWORD', '').strip(),
+                'use_tls': _env_bool('EMAIL_USE_TLS', default=True),
+            },
+        },
+    }
+else:
+    MAILERS = {
+        'default': {
+            'BACKEND': _email_backend,
+        },
+    }
 
 
 # CORS & CSRF Hardening
